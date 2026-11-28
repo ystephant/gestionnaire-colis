@@ -1,6 +1,6 @@
 // Demi-boule de valeurs, collée au bord droit : on pose le doigt, on glisse
 // jusqu'au chiffre voulu et on relâche : les points sont ajoutés.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export default function ScoreDial({ player, values, onApply, onClose, dark }) {
   const [hover, setHover] = useState(null);
@@ -10,7 +10,8 @@ export default function ScoreDial({ player, values, onApply, onClose, dark }) {
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 400;
   const vh = typeof window !== "undefined" ? window.innerHeight : 700;
-  const R = Math.max(150, Math.min(290, vw - 56, (vh - 100) / 2));
+  const phone = vw < 640;   // sur téléphone, la demi-boule laisse voir les joueurs
+  const R = Math.max(150, Math.min(phone ? 224 : 290, phone ? vw * 0.62 : vw - 56, (vh - 100) / 2));
   const r0 = R * 0.56;
   const list = [...values].sort((a, b) => b - a);   // le plus grand en haut
   const span = 180 / list.length;
@@ -36,6 +37,16 @@ export default function ScoreDial({ player, values, onApply, onClose, dark }) {
     if (v !== null) onApply(v);
   };
 
+  // Le toucher qui choisit une valeur ne doit pas « traverser » la demi-boule : sans cela,
+  // le clic suivant tombe sur la carte ou le bouton −/+ situé dessous.
+  const svg = useRef(null);
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const stop = (e) => { if (e.cancelable) e.preventDefault(); };
+    el.addEventListener("touchend", stop, { passive:false });   // reste actif même si la demi-boule vient de se fermer
+  }, []);
+
   const sendManual = () => {
     const n = parseInt(text, 10);
     if (!isNaN(n) && n !== 0) onApply(n);
@@ -50,7 +61,7 @@ export default function ScoreDial({ player, values, onApply, onClose, dark }) {
       <div data-dial-fond onClick={onClose} style={{ position:"absolute", inset:0, background:"rgba(0,0,0,.55)" }}/>
       <div style={{ position:"absolute", right:0, top:"50%", marginTop:-(R + 30), width:R, animation:"sdIn .18s ease-out" }}>
         <div style={{ position:"relative", width:R, height:2 * R }}>
-          <svg width={R} height={2 * R} viewBox={`0 0 ${R} ${2 * R}`} data-dial
+          <svg ref={svg} width={R} height={2 * R} viewBox={`0 0 ${R} ${2 * R}`} data-dial
             onPointerDown={down} onPointerMove={move} onPointerUp={up}
             onPointerCancel={() => { setPressed(false); setHover(null); }}
             onPointerLeave={() => { if (!pressed) setHover(null); }}
@@ -66,7 +77,7 @@ export default function ScoreDial({ player, values, onApply, onClose, dark }) {
                     fill={v < 0 ? (on ? "#ef4444" : "rgba(239,68,68,.20)") : (on ? "#22c55e" : "rgba(34,197,94,.18)")}
                     stroke={dark ? "#151924" : "#ffffff"} strokeWidth="1"/>
                   <text x={tx} y={ty} textAnchor="middle" dominantBaseline="central" fontFamily="Space Mono,monospace" fontWeight="800"
-                    fontSize={on ? 17 : Math.max(10, Math.min(14, R * 0.047))}
+                    fontSize={on ? 17 : Math.max(phone ? 12 : 10, Math.min(14, R * 0.047))}
                     fill={on ? "#fff" : v < 0 ? "#ef4444" : dark ? "#86efac" : "#15803d"}>{sign(v)}</text>
                 </g>
               );

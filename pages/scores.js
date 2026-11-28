@@ -97,6 +97,12 @@ const DICE_TYPES  = [4,6,8,10,12,20,100];
 const MAX_HIST    = 2000;
 const uid         = () => Math.random().toString(36).slice(2,9);
 
+// Joueurs en tête (plusieurs = match nul) et rang « à égalité » : 1, 1, 3…
+const winnersOf = (ps, low) => { if(!ps.length)return []; const best=(low?Math.min:Math.max)(...ps.map(p=>p.score)); return ps.filter(p=>p.score===best); };
+const rankOf    = (ps, p, low) => ps.filter(x => low ? x.score<p.score : x.score>p.score).length;
+const drawText  = (tied, total) => tied.length===total ? "Tout le monde est à égalité" : `${tied.slice(0,-1).map(p=>p.name).join(", ")} et ${tied[tied.length-1].name} à égalité`;
+
+const QUICK_PRESET = { id:"custom", name:"Partie libre", emoji:"⚡", targetScore:null, lowestWins:false, maxRounds:null };
 const GAME_PRESETS = [
   { id:"skyjo",        name:"Skyjo",           emoji:"🃏", targetScore:100,  lowestWins:true,  maxRounds:null, desc:"1er à 100 pts perd — plus bas = meilleur"   },
   { id:"catan",        name:"Catan",           emoji:"🏝️", targetScore:10,   lowestWins:false, maxRounds:null, desc:"Premier à 10 pts de victoire gagne"          },
@@ -108,7 +114,6 @@ const GAME_PRESETS = [
   { id:"ttr",          name:"Les Aventuriers", emoji:"🚂", targetScore:null, lowestWins:false, maxRounds:null, desc:"Score le plus haut en fin de partie"          },
   { id:"belote",       name:"Belote",          emoji:"♠️", targetScore:1001, lowestWins:false, maxRounds:null, desc:"Premier à 1001 pts gagne"                     },
   { id:"tarot",        name:"Tarot",           emoji:"🔮", targetScore:null, lowestWins:false, maxRounds:null, desc:"Score libre"                                  },
-  { id:"custom",       name:"Personnalisé",    emoji:"✏️", targetScore:null, lowestWins:false, maxRounds:null, desc:"Configurez vous-même"                         },
 ];
 
 // ─────────────────────────────────────────────────────────
@@ -451,12 +456,22 @@ function GamePresetModal({ onSelect, onClose, D, dark, isMobile }) {
           <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
             <div>
               <div style={{ fontWeight:800, fontSize:17 }}>🎯 Quel jeu ?</div>
-              <div style={{ fontSize:12, color:D.sub, marginTop:2 }}>Choisissez un préset ou démarrez libre</div>
+              <div style={{ fontSize:12, color:D.sub, marginTop:2 }}>Jouez tout de suite, ou choisissez un jeu</div>
             </div>
             <button onClick={onClose} style={{ width:30,height:30,borderRadius:8,border:`1px solid ${D.brd}`,background:"transparent",color:D.sub,cursor:"pointer",fontSize:14 }}>✕</button>
           </div>
         </div>
         <div style={{ overflowY:"auto", flex:1, padding:"0 14px 12px", display:"flex", flexDirection:"column", gap:7 }}>
+          <button data-rapide onClick={()=>onSelect(QUICK_PRESET)}
+            style={{ display:"flex", alignItems:"center", gap:12, width:"100%", flexShrink:0, minHeight:72, padding:"12px 16px", borderRadius:14, border:"none", cursor:"pointer", textAlign:"left", background:"#16a34a", color:"#fff", boxShadow:"0 4px 16px rgba(22,163,74,.45)" }}>
+            <span style={{ fontSize:30, flexShrink:0 }}>⚡</span>
+            <span style={{ flex:1, minWidth:0 }}>
+              <span style={{ display:"block", fontWeight:800, fontSize:17 }}>Partie rapide</span>
+              <span style={{ display:"block", fontSize:12, opacity:.9, marginTop:2 }}>Sans choisir de jeu : score libre</span>
+            </span>
+            <span style={{ fontSize:20, flexShrink:0 }}>▶</span>
+          </button>
+          <div style={{ fontSize:11, fontWeight:700, color:D.sub, textTransform:"uppercase", letterSpacing:1, marginTop:6 }}>Ou choisir un jeu</div>
           {GAME_PRESETS.map(p => (
             <button key={p.id} className="preset-card" onClick={()=>onSelect(p)}
               style={{ borderColor:D.brd, background:dark?"rgba(255,255,255,0.03)":"rgba(0,0,0,0.02)",
@@ -490,8 +505,8 @@ function InterGameStats({ D, dark, isMobile, onClose }) {
     finished.forEach(g => {
       const ps = g.players || [];
       if (!ps.length) return;
-      const sorted = [...ps].sort((a,b) => g.lowestWins ? a.score-b.score : b.score-a.score);
-      const winner = sorted[0];
+      const tete = winnersOf(ps, g.lowestWins);
+      const winner = tete.length===1 ? tete[0] : null;   // match nul : pas de victoire
       ps.forEach(p => {
         if (!games[p.name]) { games[p.name]=0; wins[p.name]=0; totalScore[p.name]=0; bestScore[p.name]=p.score; }
         games[p.name]++;
@@ -573,7 +588,7 @@ function InterGameStats({ D, dark, isMobile, onClose }) {
                 </div>
                 {saved.slice(0,8).map((g,i) => {
                   const ps=[...(g.players||[])].sort((a,b)=>g.lowestWins?a.score-b.score:b.score-a.score);
-                  const winner=ps[0];
+                  const tete=winnersOf(ps,g.lowestWins);
                   return(
                     <div key={g.id||i} style={{ padding:"10px 12px", borderRadius:10, marginBottom:5,
                       background:dark?"rgba(255,255,255,0.03)":"rgba(0,0,0,0.03)",
@@ -584,9 +599,9 @@ function InterGameStats({ D, dark, isMobile, onClose }) {
                       </div>
                       <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
                         {ps.slice(0,5).map((p,j)=>(
-                          <span key={p.id||j} style={{ fontSize:11, color:p.id===winner?.id?D.acc:D.sub,
-                            fontWeight:p.id===winner?.id?800:500 }}>
-                            {j===0?"🥇":""}{p.name} <span className="mono">{p.score>0?"+":""}{p.score}</span>
+                          <span key={p.id||j} style={{ fontSize:11, color:tete.length===1&&p.id===tete[0].id?D.acc:D.sub,
+                            fontWeight:tete.length===1&&p.id===tete[0].id?800:500 }}>
+                            {j===0&&tete.length===1?"🥇":""}{p.name} <span className="mono">{p.score>0?"+":""}{p.score}</span>
                           </span>
                         ))}
                       </div>
@@ -660,7 +675,7 @@ function MiniLeaderboard({ players, lowestWins, targetScore, D, dark, isMobile }
                 ? ((worst-p.score)/range)*100+4
                 : ((p.score-worst)/range)*100+4);
           return(<div key={p.id} style={{display:"flex",alignItems:"center",gap:7}}>
-            <span style={{fontSize:i<3?13:10,minWidth:16,flexShrink:0}}>{i<3?MEDALS[i]:`#${i+1}`}</span>
+            <span style={{fontSize:rankOf(players,p,lowestWins)<3?13:10,minWidth:16,flexShrink:0}}>{rankOf(players,p,lowestWins)<3?MEDALS[rankOf(players,p,lowestWins)]:`#${rankOf(players,p,lowestWins)+1}`}</span>
             <div style={{width:26,height:26,borderRadius:"50%",background:p.color.hex,display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontWeight:800,fontSize:11,flexShrink:0}}>{p.name[0]}</div>
             {!isMobile&&<span style={{fontSize:12,fontWeight:600,minWidth:58,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{p.name}</span>}
             <div style={{flex:1,height:7,borderRadius:4,background:dark?"#ffffff06":"#00000006",overflow:"hidden"}}>
@@ -732,17 +747,12 @@ function PlayerRow({
 
   const commitName = () => { const n=nameVal.trim();if(n&&n!==player.name)onRename(n);setEditName(false); };
 
-  const handleClick = (e) => {
-    if(swipedRef.current){swipedRef.current=false;return;}
-    if(e.target.closest("[data-step]")||e.target.closest("[data-rm]")||e.target.closest("[data-pal]")||e.target.closest("[data-drag]")||e.target.closest("[data-nedit]"))return;
-    onSelect();
-  };
 
   return(
     <div style={{position:"relative",zIndex:showPalette||histOpen?30:isSel?10:1}} ref={rowRef}>
-      <div className="p-row" onClick={handleClick} onTouchStart={onTS} onTouchMove={onTM}
-        role="button" aria-pressed={isSel} aria-label={`${player.name} — ${player.score} pts`}
-        style={{position:"relative",height:ROW_H,borderRadius:14,background:col,cursor:"pointer",overflow:"visible",
+      <div className="p-row" onTouchStart={onTS} onTouchMove={onTM}
+        role="group" aria-label={`${player.name} — ${player.score} pts`}
+        style={{position:"relative",height:ROW_H,borderRadius:14,background:col,overflow:"visible",
           boxShadow:isSel?`inset 0 0 0 9999px rgba(0,0,0,0.08),0 0 0 2.5px ${col},0 0 0 4.5px rgba(255,255,255,0.18)`:isDragging?`inset 0 0 0 9999px rgba(0,0,0,0.06),0 12px 32px ${col}88`:`inset 0 0 0 9999px rgba(0,0,0,0.52),0 2px 7px ${col}25`,
           opacity:isDragging?.7:1,display:"flex",alignItems:"center",gap:isMobile?5:8,padding:`0 8px 0 ${isMobile?7:13}px`,
           transition:"opacity .12s,box-shadow .15s"}}>
@@ -754,7 +764,7 @@ function PlayerRow({
         <div data-drag className="drag-handle"
           onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);dragHandlers?.onDown(e,player.id);}}
           onPointerMove={e=>dragHandlers?.onMove(e)} onPointerUp={dragHandlers?.onUp} onPointerCancel={dragHandlers?.onUp}
-          style={{color:"rgba(255,255,255,0.38)",fontSize:20,flexShrink:0,minWidth:20}}>≡</div>
+          style={{color:"rgba(255,255,255,0.38)",fontSize:20,flexShrink:0,minWidth:narrow?14:20}}>≡</div>
 
         {/* Avatar → menu du joueur */}
         <div style={{position:"relative",flexShrink:0}} data-pal data-menu={player.id}>
@@ -784,7 +794,7 @@ function PlayerRow({
               maxLength={20} aria-label="Renommer le joueur" style={{maxWidth:"100%"}}/>
           ) : (
             <div style={{display:"flex",alignItems:"baseline",gap:8,minWidth:0}}>
-              <div style={{fontWeight:700,fontSize:isMobile?13:17,color:"#fff",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",cursor:"pointer"}}>
+              <div style={{fontWeight:700,fontSize:isMobile?13:17,color:"#fff",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                 {player.name}
               </div>
               <span style={{fontSize:isMobile?10:12,fontWeight:700,color:"rgba(255,255,255,0.65)",whiteSpace:"nowrap",flexShrink:0}}>
@@ -797,13 +807,22 @@ function PlayerRow({
 
         {/* − score + : groupés */}
         <div style={{display:"flex",alignItems:"center",gap:isMobile?2:6,height:"100%",flexShrink:0,padding:isMobile?0:"0 2px"}}>
+          {/* Seul accès à la demi-boule : la carte elle-même ne réagit plus au toucher */}
+          <button data-step data-roue className="step-btn" onClick={e=>{e.stopPropagation();onSelect();}} aria-label={`Choisir une valeur pour ${player.name}`} title="Choisir une valeur"
+            style={{width:narrow?30:isMobile?40:52,height:isMobile?52:58,marginRight:isMobile?(narrow?1:3):6,borderRadius:13,border:"2px solid rgba(255,255,255,0.75)",background:"rgba(255,255,255,0.16)",cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",padding:0,touchAction:"manipulation"}}>
+            <svg width={narrow?18:22} height={narrow?28:34} viewBox="0 0 22 34" aria-hidden="true">
+              <path d="M20,1 A16,16 0 0,0 20,33 Z" fill="#fff"/>
+              <path d="M20,11 A6,6 0 0,0 20,23 Z" fill={col}/>
+              <path d="M9,6.5 L14.5,12.5 M4,17 L12,17 M9,27.5 L14.5,21.5" stroke={col} strokeWidth="1.8"/>
+            </svg>
+          </button>
           <button data-step className="mono step-btn" onClick={e=>{e.stopPropagation();onAdjust(-step);}} aria-label={`Retirer ${step} à ${player.name}`}
-            style={{width:narrow?42:isMobile?48:72,height:isMobile?52:58,borderRadius:13,border:"1px solid rgba(255,255,255,0.28)",background:"rgba(0,0,0,0.32)",color:"#fff",fontSize:narrow?16:isMobile?18:22,fontWeight:800,cursor:"pointer",flexShrink:0,touchAction:"manipulation"}}>−{step}</button>
+            style={{width:narrow?36:isMobile?48:72,height:isMobile?52:58,borderRadius:13,border:"1px solid rgba(255,255,255,0.28)",background:"rgba(0,0,0,0.32)",color:"#fff",fontSize:narrow?16:isMobile?18:22,fontWeight:800,cursor:"pointer",flexShrink:0,touchAction:"manipulation"}}>−{step}</button>
 
-          {/* Score : toucher la carte ouvre la demi-boule */}
-          <div style={{width:narrow?54:isMobile?70:132,display:"flex",alignItems:"center",justifyContent:"center",height:"100%",position:"relative"}}>
+          {/* Score */}
+          <div style={{width:narrow?40:isMobile?56:132,display:"flex",alignItems:"center",justifyContent:"center",height:"100%",position:"relative"}}>
             <div key={`score-${flashKey}`} data-score className="mono score-pop"
-              style={{fontSize:isMobile?(String(player.score).length>3?21:27):40,fontWeight:700,color:"#fff",letterSpacing:-1.5,lineHeight:1,userSelect:"none"}}>
+              style={{fontSize:!isMobile?40:(n=>n<=2?27:n===3?(narrow?18:23):(narrow?15:18))(`${player.score>0?"+":""}${player.score}`.length),fontWeight:700,color:"#fff",letterSpacing:-1.5,lineHeight:1,userSelect:"none"}}>
               {player.score>0?"+":""}{player.score}
             </div>
             {burst&&(
@@ -817,7 +836,7 @@ function PlayerRow({
           </div>
 
           <button data-step className="mono step-btn" onClick={e=>{e.stopPropagation();onAdjust(step);}} aria-label={`Ajouter ${step} à ${player.name}`}
-            style={{width:narrow?42:isMobile?48:72,height:isMobile?52:58,borderRadius:13,border:"none",background:"#fff",color:"#111827",fontSize:narrow?16:isMobile?18:22,fontWeight:800,cursor:"pointer",flexShrink:0,touchAction:"manipulation"}}>+{step}</button>
+            style={{width:narrow?36:isMobile?48:72,height:isMobile?52:58,borderRadius:13,border:"none",background:"#fff",color:"#111827",fontSize:narrow?16:isMobile?18:22,fontWeight:800,cursor:"pointer",flexShrink:0,touchAction:"manipulation"}}>+{step}</button>
         </div>
       </div>
     </div>
@@ -926,7 +945,7 @@ function GamePicker({ D, isMobile, dark, onClose, onLoad, onNew }) {
         <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
           {games.map(g => {
             const ps = (g.players||[]).length;
-            const winner = [...(g.players||[])].sort((a,b)=>g.lowestWins?a.score-b.score:b.score-a.score)[0];
+            const tete = winnersOf(g.players||[], g.lowestWins);
             return (
               <div key={g.id} style={{ display:"flex", alignItems:"center", gap:10,
                 padding:"12px 14px", borderRadius:12, border:`1px solid ${D.brd}`,
@@ -936,7 +955,7 @@ function GamePicker({ D, isMobile, dark, onClose, onLoad, onNew }) {
                   <div style={{ fontWeight:700, fontSize:14, color:D.txt }}>{g.gameName||g.name||"Partie"}</div>
                   <div style={{ fontSize:11, color:D.sub, marginTop:2 }}>
                     {ps} joueur{ps!==1?"s":""}
-                    {winner&&<span style={{ color:D.acc }}> · 🏆 {winner.name}</span>}
+                    {tete.length>0&&<span style={{ color:D.acc }}> · {tete.length===1?`🏆 ${tete[0].name}`:"🤝 Match nul"}</span>}
                     {g.savedAt&&<span> · {new Date(g.savedAt).toLocaleDateString("fr-FR")}</span>}
                   </div>
                 </button>
@@ -970,6 +989,8 @@ export default function ScoreTracker() {
   const [gameName, setGName]   = useState("Nouvelle partie 🎲");
   const [editName, setEditName]= useState(false);
   const [round,    setRound]   = useState(1);
+  const [fromRound,setFrom]    = useState(1);      // les totaux comptent à partir de cette manche
+  const [askRound, setAskRound]= useState(false);
   const [history,  setHist]    = useState([]);
   const [selected, setSelected]= useState(null);
   const [bannerOff, setBannerOff]= useState(false);
@@ -1067,7 +1088,7 @@ export default function ScoreTracker() {
     if (!loadedRef.current) return;
     try {
       const data = { players:playersRef.current, gameName, round, history, diceHist, wheelHist,
-        gameState, targetScore, lowestWins, maxRounds, gamePreset, displayOrder, id:gameId,
+        gameState, targetScore, lowestWins, maxRounds, gamePreset, displayOrder, id:gameId, from:fromRound,
         savedAt:new Date().toISOString(), state:gameState, starter, ...extra };
       const prev = JSON.parse(localStorage.getItem("sgt7")||"{}");
       localStorage.setItem("sgt7", JSON.stringify(data));
@@ -1079,10 +1100,10 @@ export default function ScoreTracker() {
       clearTimeout(pushRef.current);
       pushRef.current = setTimeout(()=>pushItem(supabase, "history", data), 1500);
     } catch {}
-  },[gameName,round,history,diceHist,wheelHist,gameState,targetScore,lowestWins,maxRounds,gamePreset,displayOrder,gameId,starter]);
+  },[gameName,round,history,diceHist,wheelHist,gameState,targetScore,lowestWins,maxRounds,gamePreset,displayOrder,gameId,starter,fromRound]);
 
   const [ready, setReady] = useState(false);
-  useEffect(()=>{ saveGame(); },[ready,players,gameName,round,history,diceHist,wheelHist,gameState,targetScore,lowestWins,maxRounds,displayOrder,starter]); // eslint-disable-line
+  useEffect(()=>{ saveGame(); },[ready,players,gameName,round,history,diceHist,wheelHist,gameState,targetScore,lowestWins,maxRounds,displayOrder,starter,fromRound]); // eslint-disable-line
 
   // ── Load on mount ──
   useEffect(()=>{
@@ -1095,6 +1116,7 @@ export default function ScoreTracker() {
       if(d.gamePreset)setPreset(d.gamePreset);if(d.displayOrder)setDispOrder(d.displayOrder);
       if(d.id)setGameId(d.id);
       if(d.starter)setStarter(d.starter);
+      setFrom(d.from||1);
       const n=JSON.parse(localStorage.getItem("sgt7n")||"null");if(n)setSavedN(n);
     }catch{}
     loadedRef.current=true; setReady(true);
@@ -1133,7 +1155,7 @@ export default function ScoreTracker() {
     // Quand le plus petit score gagne (Skyjo, Uno), la manche doit d'abord être saisie : voir plus bas
     if(targetScore===null||lowestWins||gameState!=="playing"||!players.length)return;
     const w=[...players].sort((a,b)=>b.score-a.score)[0];
-    if(w.score>=targetScore){setWinner(w);setGameSt("ended");playVictorySound();flash(`🏆 ${w.name} remporte la partie !`,w.color.hex);}
+    if(w.score>=targetScore){setWinner(w);setGameSt("ended");playVictorySound();if(winnersOf(players,false).length>1)flash("🤝 Match nul !");else flash(`🏆 ${w.name} remporte la partie !`,w.color.hex);}
   },[players,targetScore,gameState,lowestWins]); // eslint-disable-line
 
   // ── Seuil atteint (Skyjo, Uno) : la partie se termine à la fin de la manche ──
@@ -1145,7 +1167,7 @@ export default function ScoreTracker() {
     if(round>limitRound.current){
       const w=[...players].sort((a,b)=>a.score-b.score)[0];
       setRound(limitRound.current);setWinner(w);setGameSt("ended");playVictorySound();
-      flash(`🏆 ${w.name} gagne avec le plus petit score !`,w.color.hex);
+      if(winnersOf(players,true).length>1)flash("🤝 Match nul !");else flash(`🏆 ${w.name} gagne avec le plus petit score !`,w.color.hex);
     }
   },[limitHit,round]); // eslint-disable-line
 
@@ -1154,14 +1176,14 @@ export default function ScoreTracker() {
     if(maxRounds===null||gameState!=="playing"||round<=maxRounds||!players.length)return;
     const sorted=[...players].sort((a,b)=>lowestWins?a.score-b.score:b.score-a.score);
     setRound(maxRounds);setWinner(sorted[0]);setGameSt("ended");playVictorySound();
-    flash(`🏆 Fin des ${maxRounds} manches — ${sorted[0].name} gagne !`,sorted[0].color.hex);
+    if(winnersOf(players,lowestWins).length>1)flash(`🤝 Fin des ${maxRounds} manches — match nul !`);else flash(`🏆 Fin des ${maxRounds} manches — ${sorted[0].name} gagne !`,sorted[0].color.hex);
   },[round,maxRounds,gameState,players,lowestWins]); // eslint-disable-line
 
   // ── Toast ──
   const flash=useCallback((msg,bg)=>{ clearTimeout(toastRef.current);setToast({msg,bg});toastRef.current=setTimeout(()=>setToast(null),2600); },[]);
   const histRef=useRef([]); histRef.current=history;
   const saveUndo=useCallback((snap)=>{const hist=histRef.current;setUndo(u=>[...u.slice(-99),{players:snap,hist}]);},[]);
-  const doUndo=useCallback(()=>{ if(!undo.length)return;setPlayers(undo[undo.length-1].players);setHist(undo[undo.length-1].hist);setUndo(u=>u.slice(0,-1));if(gameState==="ended"){setGameSt("playing");setWinner(null);}flash("Action annulée ↩"); },[undo,flash,gameState]);
+  const doUndo=useCallback(()=>{ if(!undo.length)return;setPlayers(undo[undo.length-1].players);setHist(undo[undo.length-1].hist);if(undo[undo.length-1].from){setRound(undo[undo.length-1].round);setFrom(undo[undo.length-1].from);}setUndo(u=>u.slice(0,-1));if(gameState==="ended"){setGameSt("playing");setWinner(null);}flash("Action annulée ↩"); },[undo,flash,gameState]);
 
   // ── Adjust (swipe, bonus, edit) ──
   const adjust=useCallback((id,delta,atRound=round,allowZero=false)=>{
@@ -1229,7 +1251,7 @@ export default function ScoreTracker() {
 
   const onQ=(v)=>{setAddQ(v);if(!v.trim()){setSugs([]);setSugOpen(false);return;}const q=v.toLowerCase();const r=savedNames.filter(n=>n.toLowerCase().includes(q)&&!playersRef.current.find(p=>p.name.toLowerCase()===n.toLowerCase())).slice(0,8);setSugs(r);setSugOpen(r.length>0);};
 
-  const doReset=useCallback(()=>{saveUndo(playersRef.current);setPlayers(p=>p.map(x=>({...x,score:0})));setHist([]);setRound(1);setStarter(null);setDeal(null);setSR(false);setGameSt("idle");setWinner(null);setGST(null);setElapsed(0);flash("Scores remis à zéro 🔄");},[saveUndo,flash]);
+  const doReset=useCallback(()=>{saveUndo(playersRef.current);setPlayers(p=>p.map(x=>({...x,score:0})));setHist([]);setRound(1);setFrom(1);setStarter(null);setDeal(null);setSR(false);setGameSt("idle");setWinner(null);setGST(null);setElapsed(0);flash("Scores remis à zéro 🔄");},[saveUndo,flash]);
 
   // ── Groupes de joueurs ──
   const addGroup=(g)=>{
@@ -1270,9 +1292,23 @@ export default function ScoreTracker() {
   const clearPlayers=()=>setAsk({title:"Effacer les joueurs ?", text:"Tous les joueurs de la partie en cours seront retirés et les scores perdus.", ok:"Effacer", run:doClearPlayers});
   const doClearPlayers=()=>{
     saveUndo(playersRef.current);
-    setPlayers([]);setHist([]);setRound(1);setStarter(null);setDeal(null);setLastRoll(null);setDiceWho(null);setSelected(null);
+    setPlayers([]);setHist([]);setRound(1);setFrom(1);setStarter(null);setDeal(null);setLastRoll(null);setDiceWho(null);setSelected(null);
     setGameSt("idle");setWinner(null);setGST(null);setElapsed(0);setGameId(uid());setShowGrp(false);
     flash("Joueurs effacés");
+  };
+
+  // ── Manche suivante : garder les scores, ou repartir de 0 ──
+  const nextRound=()=>{
+    const ending=gameState==="playing"&&(limitHit||(maxRounds!==null&&round>=maxRounds));
+    const ask=gameState!=="ended"&&!ending&&!isOnline&&players.some(p=>p.score!==0)&&!history.some(e=>e.round>round);
+    if(ask)setAskRound(true);else setRound(r=>r+1);
+  };
+  const restartRound=()=>{
+    const snap={players,hist:history,round,from:fromRound};
+    setUndo(u=>[...u.slice(-99),snap]);
+    setPlayers(p=>p.map(x=>({...x,score:0})));
+    setRound(round+1);setFrom(round+1);setSelected(null);setAskRound(false);
+    flash(`Manche ${round+1} : les scores repartent de 0`);
   };
 
   // ── Feuille de score : fixer les points d'une case ──
@@ -1304,16 +1340,26 @@ export default function ScoreTracker() {
 
   // ── Preset selection ──
   const applyPreset=useCallback((preset)=>{
-    setGName(preset.name==="Personnalisé"?gameName:preset.name);
+    setGName(preset.id==="custom"?gameName:preset.name);
     setTarget(preset.targetScore);setLowest(preset.lowestWins);setMaxRnd(preset.maxRounds);
     setPreset(preset.id);setShowPr(false);
     flash(`Préset ${preset.name} appliqué ${preset.emoji}`);
   },[gameName,flash]);
 
+  const fromStart=useRef(false);   // la liste des jeux a été ouverte par « Débuter »
+  const choosePreset=(preset)=>{
+    applyPreset(preset);
+    if(preset===QUICK_PRESET&&fromStart.current&&gameState==="idle")launch();   // partie rapide : on démarre tout de suite
+    fromStart.current=false;
+  };
+
   // ── Game lifecycle ──
   const startGame=()=>{
     if(players.length<2){flash("Il faut au moins 2 joueurs !");return;}
-    if(!gamePreset){setShowPr(true);return;}
+    if(!gamePreset){fromStart.current=true;setShowPr(true);return;}
+    launch();
+  };
+  const launch=()=>{
     setGameSt("playing");setGST(Date.now());setElapsed(0);
     if(!starterAt(round)){setSelected(null);setTab("wheel");flash("Désignez le premier joueur : roue ou cartes","#16a34a");return;}
     flash("La partie a commencé ! 🎮","#16a34a");
@@ -1329,7 +1375,7 @@ export default function ScoreTracker() {
     setUndo([]);setDHist([]);setWHist([]);setDiceWho(null);setWheelBusy(false);setFlashCt({});
     // Garde les joueurs mais remet les scores à 0
     setPlayers(p=>p.map(x=>({...x,score:0})));
-    setGName("Nouvelle partie 🎲");setRound(1);setStarter(null);setDeal(null);setLastRoll(null);setHist([]);setGameSt("idle");
+    setGName("Nouvelle partie 🎲");setRound(1);setFrom(1);setStarter(null);setDeal(null);setLastRoll(null);setHist([]);setGameSt("idle");
     setWinner(null);setTarget(null);setLowest(false);setMaxRnd(null);setPreset(null);
     setSelected(null);
     setGST(null);setElapsed(0);setGameId(uid());
@@ -1342,14 +1388,14 @@ export default function ScoreTracker() {
     if(g.history)setHist(g.history);if(g.gameState)setGameSt(g.gameState);if(g.targetScore!=null)setTarget(g.targetScore);
     if(g.lowestWins!=null)setLowest(g.lowestWins);if(g.maxRounds!=null)setMaxRnd(g.maxRounds);
     if(g.gamePreset)setPreset(g.gamePreset);if(g.displayOrder)setDispOrder(g.displayOrder);
-    if(g.id)setGameId(g.id);
+    if(g.id)setGameId(g.id);setFrom(g.from||1);
     setStarter(g.starter||null);setLastRoll(null);
     setShowPk(false);flash(`Partie "${g.gameName||g.name||"?"}" chargée`);
   },[flash]);
 
   // ── Copy résumé ──
   const copyResume=useCallback(()=>{
-    const lines=[...players].sort((a,b)=>lowestWins?a.score-b.score:b.score-a.score).map((p,i)=>`${i<3?MEDALS[i]:`#${i+1}`} ${p.name} : ${p.score>0?"+":""}${p.score} pts`);
+    const lines=[...players].sort((a,b)=>lowestWins?a.score-b.score:b.score-a.score).map(p=>{const r=rankOf(players,p,lowestWins);return `${r<3?MEDALS[r]:`#${r+1}`} ${p.name} : ${p.score>0?"+":""}${p.score} pts`;});
     const txt=`${gameName}\nRound ${round} — ${new Date().toLocaleDateString("fr-FR")}\n\n${lines.join("\n")}`;
     navigator.clipboard?.writeText(txt).then(()=>flash("Résumé copié ! 📋")).catch(()=>flash("Échec copie"));
   },[players,gameName,round,lowestWins,flash]);
@@ -1414,7 +1460,7 @@ export default function ScoreTracker() {
       const pMap={};(ps||[]).forEach(p=>{pMap[p.id]={id:p.id,name:p.name,color:{hex:p.color_hex,name:p.color_name||""},score:p.score};});
       (evs||[]).forEach(e=>{processedEventsRef.current.add(e.id);if(pMap[e.player_id])pMap[e.player_id].score=e.score;});
       const pArr=Object.values(pMap);
-      setPlayers(pArr);setGName(game.name);setRound(game.round||1);
+      setPlayers(pArr);setGName(game.name);setRound(game.round||1);setFrom(1);
       if(game.target_score!=null)setTarget(game.target_score);
       if(game.lowest_wins!=null)setLowest(game.lowest_wins);
       setStarter(null);setOnlineCode(gId);setIsOnline(true);subscribeToGame(gId);setShowOnl(false);
@@ -1436,7 +1482,7 @@ export default function ScoreTracker() {
   // ── Derived ──
   // Score-sorted (for rank badges, leaderboard)
   const scoreSorted = useMemo(()=>[...players].sort((a,b)=>lowestWins?a.score-b.score:b.score-a.score),[players,lowestWins]);
-  const rankMap     = useMemo(()=>Object.fromEntries(scoreSorted.map((p,i)=>[p.id,i])),[scoreSorted]);
+  const rankMap     = useMemo(()=>Object.fromEntries(players.map(p=>[p.id,rankOf(players,p,lowestWins)])),[players,lowestWins]);
   const leader      = scoreSorted[0];
   const topScore    = leader?.score??0;
   const leaders     = players.filter(p=>p.score===topScore&&players.length>1);
@@ -1451,9 +1497,10 @@ export default function ScoreTracker() {
   const selPlayer  = players.find(p=>p.id===selected);
   const isPlaying  = gameState==="playing";
   const isEnded    = gameState==="ended";
-  const histByP    = useMemo(()=>{const m={};history.forEach(h=>{if(!m[h.id])m[h.id]=[];m[h.id].push(h);});return m;},[history]);
+  const histByP    = useMemo(()=>{const m={};history.forEach(h=>{if(h.round<fromRound)return;if(!m[h.id])m[h.id]=[];m[h.id].push(h);});return m;},[history,fromRound]);
   // Dernier coup annulable (affiché sur le bouton)
   const lastMove   = undo.length&&history.length&&undo[undo.length-1].hist[undo[undo.length-1].hist.length-1]!==history[history.length-1]?history[history.length-1]:null;
+  const lastReset  = !!undo[undo.length-1]?.from;   // le dernier geste est une remise à 0 de manche
   const dragHandlers={onDown:startDrag,onMove:moveDrag,onUp:endDrag};
 
   const canAdd    = gameState==="idle";
@@ -1572,15 +1619,19 @@ export default function ScoreTracker() {
       )}
 
       {/* Winner banner */}
-      {isEnded&&gameWinner&&!bannerOff&&(
-        <div className="slide-up" role="status" style={{position:"relative",background:`linear-gradient(135deg,${gameWinner.color.hex},${gameWinner.color.hex}99)`,padding:"18px 20px",textAlign:"center"}}>
+      {isEnded&&gameWinner&&!bannerOff&&players.length>0&&(()=>{
+        const tied=winnersOf(players,lowestWins), draw=tied.length>1, w=tied[0];
+        const bg=draw?"#475569":w.color.hex;
+        return(
+        <div data-fin className="slide-up" role="status" style={{position:"relative",background:`linear-gradient(135deg,${bg},${bg}99)`,padding:"18px 52px",textAlign:"center"}}>
           <button onClick={()=>setBannerOff(true)} aria-label="Fermer l’écran de victoire"
             style={{position:"absolute",top:8,right:10,width:40,height:40,borderRadius:"50%",border:"2px solid rgba(255,255,255,.7)",background:"rgba(0,0,0,.3)",color:"#fff",fontSize:18,fontWeight:800,cursor:"pointer"}}>✕</button>
-          <div style={{fontSize:28,marginBottom:4}}>🏆</div>
-          <div style={{fontWeight:800,fontSize:isMobile?18:20,color:"#fff",marginBottom:3}}>{gameWinner.name} remporte la partie !</div>
-          <div className="mono" style={{fontSize:isMobile?22:26,color:"rgba(255,255,255,0.88)"}}>{gameWinner.score>0?"+":""}{gameWinner.score} pts</div>
-        </div>
-      )}
+          <div style={{fontSize:28,marginBottom:4}}>{draw?"🤝":"🏆"}</div>
+          <div style={{fontWeight:800,fontSize:isMobile?18:20,color:"#fff",marginBottom:3}}>{draw?"Match nul !":`${w.name} remporte la partie !`}</div>
+          {draw&&<div style={{fontSize:13,fontWeight:700,color:"rgba(255,255,255,0.92)",marginBottom:3}}>{drawText(tied,players.length)}</div>}
+          <div className="mono" style={{fontSize:isMobile?22:26,color:"rgba(255,255,255,0.88)"}}>{w.score>0?"+":""}{w.score} pts</div>
+        </div>);
+      })()}
 
       {/* Fin de partie à confirmer */}
       {isPlaying&&(limitHit||(maxRounds!==null&&round===maxRounds))&&(
@@ -1601,9 +1652,9 @@ export default function ScoreTracker() {
           <div style={{overflow:"visible"}}>
             <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}>
               <span style={{fontSize:13,fontWeight:700}}>Manche</span>
-              <button onClick={()=>setRound(r=>Math.max(1,r-1))} aria-label="Manche précédente" style={hdrBtn}>−</button>
+              <button onClick={()=>setRound(r=>Math.max(fromRound,r-1))} aria-label="Manche précédente" style={hdrBtn}>−</button>
               <span className="mono" style={{fontSize:18,fontWeight:800,minWidth:24,textAlign:"center"}}>{round}</span>
-              <button onClick={()=>setRound(r=>r+1)} aria-label="Manche suivante" style={hdrBtn}>+</button>
+              <button onClick={nextRound} aria-label="Manche suivante" style={hdrBtn}>+</button>
               <button onClick={()=>setShowGrp(true)} style={{...hdrBtn,marginLeft:"auto"}}>👥 Groupes</button>
             </div>
             {players.length>0&&(
@@ -1629,19 +1680,19 @@ export default function ScoreTracker() {
                     ))}
                   </div>
                 )}
-                <button data-undo onClick={doUndo} disabled={!lastMove}
+                <button data-undo onClick={doUndo} disabled={!lastMove&&!lastReset}
                   style={{marginLeft:"auto",height:36,padding:"0 12px",borderRadius:9,border:`1px solid ${D.brd}`,background:D.card,color:D.txt,fontWeight:800,fontSize:13,cursor:lastMove?"pointer":"default",opacity:lastMove?1:.45,whiteSpace:"nowrap",maxWidth:"100%",overflow:"hidden",textOverflow:"ellipsis"}}>
-                  ↩ Annuler{lastMove?` ${lastMove.name} ${lastMove.delta>0?"+":""}${lastMove.delta}`:""}
+                  ↩ Annuler{lastReset?" la remise à 0":lastMove?` ${lastMove.name} ${lastMove.delta>0?"+":""}${lastMove.delta}`:""}
                 </button>
               </div>
             )}
             {view==="cards"&&players.length>0&&(
-              <div style={{fontSize:12,color:D.sub,fontWeight:600,marginBottom:10}}>Touchez la carte d’un joueur pour choisir une autre valeur.</div>
+              <div style={{fontSize:12,color:D.sub,fontWeight:600,marginBottom:10}}>Pour une autre valeur, touchez le bouton en demi-boule à gauche du −.</div>
             )}
             {view==="sheet"&&players.length>0&&(
               <ScoreSheet D={D} dark={dark} players={curOrder.map(id=>players.find(p=>p.id===id)).filter(Boolean)}
                 history={history} round={round} lowestWins={lowestWins} starterAt={starterAt}
-                onSetCell={setCell} onNextRound={()=>setRound(r=>r+1)}/>
+                onSetCell={setCell} onNextRound={nextRound} fromRound={fromRound}/>
             )}
             {!players.length&&groups.length>0&&(
               <div style={{display:"flex",flexWrap:"wrap",gap:8,justifyContent:"center",paddingTop:8}}>
@@ -1669,7 +1720,7 @@ export default function ScoreTracker() {
                 const player=players.find(p=>p.id===id);if(!player)return null;
                 const rank=rankMap[player.id]??0;
                 const isL=!isExAequo&&player.id===leader?.id&&players.length>1&&topScore!==0;
-                const isEQ=isExAequo&&player.score===topScore&&players.length>1;
+                const isEQ=players.some(p=>p.id!==player.id&&p.score===player.score);
                 return(
                   <PlayerRow key={player.id} player={player} rank={rank}
                     medal={rank<3?MEDALS[rank]:`${rank+1}`}
@@ -1891,6 +1942,16 @@ export default function ScoreTracker() {
         </BottomSheet>
       )}
 
+      {askRound&&(
+        <BottomSheet onClose={()=>setAskRound(false)} D={D} isMobile={isMobile} title={`Manche ${round+1}`} maxW={360}>
+          <p style={{fontSize:14,color:D.txt,opacity:.85,lineHeight:1.6,marginBottom:16}}>Que faire des scores en cours ?</p>
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <button data-garder onClick={()=>{setRound(r=>r+1);setAskRound(false);}} style={{minHeight:52,borderRadius:12,border:"none",background:"#16a34a",color:"#fff",cursor:"pointer",fontWeight:800,fontSize:15}}>Garder les scores (cumul)</button>
+            <button data-zero onClick={restartRound} style={{minHeight:52,borderRadius:12,border:"1px solid #ef4444",background:"transparent",color:"#ef4444",cursor:"pointer",fontWeight:800,fontSize:15}}>↺ Remettre les scores à 0</button>
+          </div>
+        </BottomSheet>
+      )}
+
       {/* Confirmation (après les autres popins : elle passe au-dessus) */}
       {ask&&(
         <BottomSheet onClose={()=>setAsk(null)} D={D} isMobile={isMobile} title={ask.title} maxW={340}>
@@ -1902,7 +1963,7 @@ export default function ScoreTracker() {
         </BottomSheet>
       )}
 
-      {showPreset&&<GamePresetModal onSelect={applyPreset} onClose={()=>setShowPr(false)} D={D} dark={dark} isMobile={isMobile}/>}
+      {showPreset&&<GamePresetModal onSelect={choosePreset} onClose={()=>{fromStart.current=false;setShowPr(false);}} D={D} dark={dark} isMobile={isMobile}/>}
       {showStats&&<InterGameStats D={D} dark={dark} isMobile={isMobile} onClose={()=>setShowSt(false)}/>}
       {showOnline&&<OnlineModal onClose={()=>setShowOnl(false)} D={D} isMobile={isMobile} dark={dark} onCreateGame={createOnlineGame} onJoinGame={joinOnlineGame} onlineCode={onlineCode} isOnline={isOnline} onLeave={leaveOnline}/>}
       {showPicker&&<GamePicker D={D} isMobile={isMobile} dark={dark} onClose={()=>setShowPk(false)} onLoad={loadGame} onNew={()=>{newGame();setShowPk(false);}}/>}
