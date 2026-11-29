@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 
 const signed = (n) => String(n);
 
-export default function ScoreSheet({ D, dark, players, history, round, lowestWins, starterAt, onSetCell, onNextRound }) {
+export default function ScoreSheet({ D, dark, players, history, round, lowestWins, starterAt, onSetCell, onNextRound, fromRound = 1 }) {
   const [edit, setEdit] = useState(null);   // { id, round }
   const [val, setVal] = useState("");
   const inputRef = useRef(null);
@@ -22,12 +22,12 @@ export default function ScoreSheet({ D, dark, players, history, round, lowestWin
   // Points qui ne sont rattachés à aucune manche connue (partie rejointe en cours, très vieil historique)
   const carry = {};
   players.forEach(p => {
-    carry[p.id] = p.score - rounds.reduce((s, r) => s + (cells[`${p.id}:${r}`] || 0), 0);
+    carry[p.id] = p.score - rounds.reduce((s, r) => s + (r >= fromRound ? (cells[`${p.id}:${r}`] || 0) : 0), 0);
   });
   const hasCarry = players.some(p => carry[p.id] !== 0);
 
   const best = players.length ? (lowestWins ? Math.min : Math.max)(...players.map(p => p.score)) : 0;
-  const someScored = players.some(p => p.score !== 0);
+  const someScored = players.some(p => p.score !== 0) && players.filter(p => p.score === best).length === 1;   // pas de couronne en cas d’égalité
 
   const open = (id, r) => {
     setEdit({ id, round:r });
@@ -97,15 +97,15 @@ export default function ScoreSheet({ D, dark, players, history, round, lowestWin
               </tr>
             )}
             {rounds.map(r => (
-              <tr key={r} style={{ borderBottom:`1px solid ${D.brd}`, background:r === round ? (dark ? "rgba(252,211,77,.07)" : "rgba(245,158,11,.08)") : "transparent" }}>
+              <tr key={r} data-ancienne={r < fromRound ? "" : undefined} style={{ opacity:r < fromRound ? .45 : 1, borderBottom:r === fromRound - 1 ? "3px solid #ef4444" : `1px solid ${D.brd}`, background:r === round ? (dark ? "rgba(252,211,77,.07)" : "rgba(245,158,11,.08)") : "transparent" }}>
                 <td style={first}>{r}</td>
                 {players.map(p => {
                   const v = cells[`${p.id}:${r}`];
                   const on = edit?.id === p.id && edit.round === r;
                   return (
                     <td key={p.id} style={{ padding:2, textAlign:"center" }}>
-                      <button onClick={() => open(p.id, r)} aria-label={`${p.name}, manche ${r} : ${v ?? "vide"}`} className="mono"
-                        style={{ position:"relative", width:"100%", minHeight:44, borderRadius:8, border:on ? `2px solid ${p.color.hex}` : "2px solid transparent", background:"transparent", color:v === undefined ? D.sub : v < 0 ? "#ef4444" : D.txt, fontSize:16, fontWeight:700, cursor:"pointer" }}>
+                      <button onClick={() => open(p.id, r)} disabled={r < fromRound} aria-label={`${p.name}, manche ${r} : ${v ?? "vide"}`} className="mono"
+                        style={{ position:"relative", width:"100%", minHeight:44, borderRadius:8, border:on ? `2px solid ${p.color.hex}` : "2px solid transparent", background:"transparent", color:v === undefined ? D.sub : v < 0 ? "#ef4444" : D.txt, fontSize:16, fontWeight:700, cursor:r < fromRound ? "default" : "pointer" }}>
                         {starterAt(r) === p.id && <span title="Commence la manche" style={{ position:"absolute", left:3, top:2, fontSize:9, color:"#16a34a" }}>▶</span>}
                         {v === undefined ? "·" : signed(v)}
                       </button>
@@ -133,7 +133,7 @@ export default function ScoreSheet({ D, dark, players, history, round, lowestWin
         style={{ ...btn, width:"100%", background:D.card }}>
         + Manche suivante
       </button>
-      <div style={{ fontSize:11, color:D.sub, textAlign:"center" }}>Touchez une case pour saisir ou corriger les points.</div>
+      <div style={{ fontSize:11, color:D.sub, textAlign:"center" }}>Touchez une case pour saisir ou corriger les points.{fromRound > 1 && " Les manches grisées datent d’avant la remise à 0."}</div>
     </div>
   );
 }

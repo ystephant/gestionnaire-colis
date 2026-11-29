@@ -1,55 +1,6 @@
 /**
- * ScoreTracker — scores.js
- *
- * Dépendances npm à installer :
- *   npm install @supabase/supabase-js
- *
- * Variables d'environnement (.env.local) :
- *   NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
- *   NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...
- *
- * SQL à exécuter dans Supabase (SQL Editor) :
- * ─────────────────────────────────────────────
- * create table if not exists sgt_games (
- *   id text primary key,
- *   name text not null default 'Partie',
- *   state text not null default 'idle',
- *   round int not null default 1,
- *   target_score int,
- *   lowest_wins boolean not null default false,
- *   preset_id text,
- *   created_at timestamptz not null default now()
- * );
- * create table if not exists sgt_players (
- *   id text primary key,
- *   game_id text not null references sgt_games(id) on delete cascade,
- *   name text not null,
- *   color_hex text not null default '#ff1744',
- *   color_name text,
- *   score int not null default 0,
- *   position int not null default 0
- * );
- * create table if not exists sgt_events (
- *   id text primary key,
- *   game_id text not null references sgt_games(id) on delete cascade,
- *   player_id text not null,
- *   player_name text,
- *   delta int not null,
- *   score int not null,
- *   round int not null default 1,
- *   time text,
- *   created_at timestamptz not null default now()
- * );
- * alter table sgt_games enable row level security;
- * alter table sgt_players enable row level security;
- * alter table sgt_events enable row level security;
- * create policy "public_all" on sgt_games for all using (true) with check (true);
- * create policy "public_all" on sgt_players for all using (true) with check (true);
- * create policy "public_all" on sgt_events for all using (true) with check (true);
- * alter publication supabase_realtime add table sgt_events;
- * alter publication supabase_realtime add table sgt_players;
- * alter publication supabase_realtime add table sgt_games;
- * ─────────────────────────────────────────────
+ * Scores de parties.
+ * Le partage en direct demande d’exécuter une fois partage.sql dans Supabase.
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -60,6 +11,8 @@ import DiceTable from "../components/DiceTable";
 import ScoreSheet from "../components/ScoreSheet";
 import SandTimer from "../components/SandTimer";
 import ScoreDial from "../components/ScoreDial";
+import PartageContenu from "../components/PartageModal";
+import { creerPartage, appel, usePartage, cle, MESSAGES } from "../lib/partage";
 import FirstPlayerCards from "../components/FirstPlayerCards";
 
 // ─────────────────────────────────────────────────────────
@@ -68,6 +21,7 @@ import FirstPlayerCards from "../components/FirstPlayerCards";
 const SB_URL  = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SB_KEY  = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const supabase = SB_URL && SB_KEY ? createClient(SB_URL, SB_KEY) : null;
+const APPLI_PUBLIQUE = false;   // true dans l’appli de parties autonome, la seule qui partage des parties
 
 // ─────────────────────────────────────────────────────────
 //  CONSTANTS
@@ -152,6 +106,7 @@ const GLOBAL_CSS = `
   @keyframes rankChange{0%{background:rgba(252,211,77,0.35)}100%{background:transparent}}
   .rank-change{animation:rankChange 1.2s ease}
   .p-row{transition:box-shadow .2s,filter .15s,opacity .15s}
+  [data-lecture] .p-row button,[data-lecture] button[aria-label^="Manche "]{opacity:.3}
   .step-btn{transition:transform .08s,box-shadow .08s}
   .step-btn:active{transform:scale(.86);box-shadow:0 0 0 5px rgba(255,255,255,.45)}
   @keyframes burstPop{0%{transform:translate(-50%,-50%) scale(.5)}45%{transform:translate(-50%,-50%) scale(1.3)}100%{transform:translate(-50%,-50%) scale(1)}}
@@ -623,7 +578,7 @@ function InterGameStats({ D, dark, isMobile, onClose }) {
 function BottomSheet({ children, onClose, D, isMobile, maxW=480, title, noPad=false }) {
   const ref=useRef(null);useEffect(()=>{ref.current?.focus();},[]);
   if(isMobile){return(
-    <div className="overlay fade-in" onClick={onClose} role="dialog" aria-modal="true">
+    <div data-libre className="overlay fade-in" onClick={onClose} role="dialog" aria-modal="true">
       <div className="slide-up-sheet safe-bottom" ref={ref} tabIndex={-1} onClick={e=>e.stopPropagation()}
         style={{position:"fixed",bottom:0,left:0,right:0,zIndex:55,background:D.card,borderRadius:"22px 22px 0 0",padding:"0 0 8px",maxHeight:"90dvh",display:"flex",flexDirection:"column",outline:"none",border:`1px solid ${D.brd}`}}>
         <div style={{padding:"14px 18px 10px",flexShrink:0}}>
@@ -638,7 +593,7 @@ function BottomSheet({ children, onClose, D, isMobile, maxW=480, title, noPad=fa
     </div>
   );}
   return(
-    <div className="overlay fade-in" onClick={onClose} role="dialog" aria-modal="true" style={{display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+    <div data-libre className="overlay fade-in" onClick={onClose} role="dialog" aria-modal="true" style={{display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
       <div className="slide-up" ref={ref} tabIndex={-1} onClick={e=>e.stopPropagation()}
         style={{background:D.card,border:`1px solid ${D.brd}`,borderRadius:18,padding:20,width:"100%",maxWidth:maxW,outline:"none",maxHeight:"78vh",display:"flex",flexDirection:"column"}}>
         {title&&<div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
@@ -844,81 +799,6 @@ function PlayerRow({
 }
 
 // ─────────────────────────────────────────────────────────
-//  ONLINE MODAL
-// ─────────────────────────────────────────────────────────
-function OnlineModal({ onClose, D, isMobile, dark, onCreateGame, onJoinGame, onlineCode, isOnline, onLeave }) {
-  const [joinCode, setJoinCode] = useState("");
-  const [copying,  setCopying]  = useState(false);
-
-  const copy = () => {
-    navigator.clipboard?.writeText(onlineCode||"").then(() => { setCopying(true); setTimeout(()=>setCopying(false), 1800); });
-  };
-
-  return (
-    <BottomSheet onClose={onClose} D={D} isMobile={isMobile} title="🌐 Partie en ligne" maxW={380}>
-      {!supabase ? (
-        <div style={{ padding:"16px 0", color:D.sub, fontSize:13, lineHeight:1.8 }}>
-          <div style={{ fontSize:16, marginBottom:8 }}>⚠️ Supabase non configuré</div>
-          Ajoutez <code>NEXT_PUBLIC_SUPABASE_URL</code> et <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> dans votre <code>.env.local</code>, puis relancez le serveur.
-        </div>
-      ) : isOnline ? (
-        <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-          <div style={{ background:"rgba(34,197,94,0.10)", border:"1px solid rgba(34,197,94,0.25)", borderRadius:12, padding:"14px 16px" }}>
-            <div style={{ fontSize:11, fontWeight:700, color:"#4ade80", marginBottom:8, textTransform:"uppercase", letterSpacing:.8 }}>🟢 Partie en ligne active</div>
-            <div style={{ fontSize:12, color:D.sub, marginBottom:10 }}>Partagez ce code pour inviter d'autres joueurs à rejoindre</div>
-            <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-              <div className="mono" style={{ fontSize:28, fontWeight:900, color:D.acc, letterSpacing:4, flex:1 }}>{onlineCode}</div>
-              <button onClick={copy} style={{ padding:"8px 14px", borderRadius:9, border:"none",
-                background: copying?"#4ade80":"rgba(74,222,128,0.18)", color:copying?"#111":"#4ade80",
-                fontWeight:700, fontSize:12, cursor:"pointer", transition:"all .2s" }}>
-                {copying?"✓ Copié":"📋 Copier"}
-              </button>
-            </div>
-          </div>
-          <button onClick={onLeave} style={{ padding:"12px 0", borderRadius:11, border:"none",
-            background:"rgba(239,68,68,0.15)", color:"#f87171",
-            fontWeight:700, fontSize:14, cursor:"pointer", minHeight:46 }}>
-            🚪 Quitter la partie en ligne
-          </button>
-        </div>
-      ) : (
-        <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-          <button onClick={onCreateGame}
-            style={{ padding:"14px 0", borderRadius:12, border:"none",
-              background:`linear-gradient(135deg,${D.acc},#f97316)`, color:"#111",
-              fontWeight:800, fontSize:15, cursor:"pointer", minHeight:50 }}>
-            🚀 Créer une partie en ligne
-          </button>
-          <div style={{ display:"flex", alignItems:"center", gap:10, padding:"4px 0" }}>
-            <div style={{ flex:1, height:1, background:D.brd }}/>
-            <span style={{ fontSize:11, color:D.sub, fontWeight:700 }}>OU</span>
-            <div style={{ flex:1, height:1, background:D.brd }}/>
-          </div>
-          <div style={{ display:"flex", gap:8 }}>
-            <input value={joinCode} onChange={e=>setJoinCode(e.target.value.toUpperCase().slice(0,6))}
-              placeholder="Code 6 chiffres…" aria-label="Code de partie"
-              style={{ flex:1, padding:"12px 14px", borderRadius:11, border:`1px solid ${D.brd}`,
-                background:D.ibg||D.bg, color:D.txt, fontSize:16, fontFamily:"Space Mono,monospace",
-                letterSpacing:3, textAlign:"center", minHeight:50 }}/>
-            <button onClick={()=>onJoinGame(joinCode)} disabled={joinCode.length<4}
-              style={{ padding:"12px 18px", borderRadius:11, border:"none",
-                background:joinCode.length>=4?"#3b82f6":"rgba(59,130,246,0.18)",
-                color:joinCode.length>=4?"#fff":"#60a5fa",
-                fontWeight:700, fontSize:14, cursor:joinCode.length>=4?"pointer":"default",
-                minHeight:50 }}>
-              Rejoindre
-            </button>
-          </div>
-          <div style={{ fontSize:11, color:D.sub, textAlign:"center", lineHeight:1.7 }}>
-            Tous les appareils rejoignant la même partie<br/>voient les scores en temps réel.
-          </div>
-        </div>
-      )}
-    </BottomSheet>
-  );
-}
-
-// ─────────────────────────────────────────────────────────
 //  MULTI-GAME PICKER
 // ─────────────────────────────────────────────────────────
 function GamePicker({ D, isMobile, dark, onClose, onLoad, onNew }) {
@@ -1020,6 +900,8 @@ export default function ScoreTracker() {
   const [showPreset, setShowPr]   = useState(false);
   const [showStats,  setShowSt]   = useState(false);
   const [showOnline, setShowOnl]  = useState(false);
+  const [showJoin,   setShowJoin] = useState(false);
+  const [joinCode,   setJoinCode] = useState("");
   const [showPicker, setShowPk]   = useState(false);
   const [step,     setStep]    = useState(()=>{try{const v=Number(localStorage.getItem("sgt7step"));return [1,3,5].includes(v)?v:1;}catch{return 1;}});
   const [firstMode,setFirstMode]= useState(()=>{try{return localStorage.getItem("sgt7first")==="cards"?"cards":"wheel";}catch{return "wheel";}});
@@ -1034,11 +916,9 @@ export default function ScoreTracker() {
   const [elapsed,       setElapsed] = useState(0);
 
   // ── Online / Supabase ──
-  const [isOnline,    setIsOnline]  = useState(false);
-  const [onlineCode,  setOnlineCode]= useState(null);
-  const [onlineStatus,setOnlineSt]  = useState(""); // "" | "connecting" | "connected" | "error"
-  const processedEventsRef = useRef(new Set());
-  const channelRef         = useRef(null);
+  const [partage, setPartage] = useState(null);   // { code, key, open, version, base } quand je suis chef de partie
+  const [invite,  setInvite]  = useState(null);   // { code } quand je suis invité dans la partie d’un autre
+  const droits = useRef({lecture:false});           // invité sans droit de modification
 
   // ── Add player ──
   const [addQ,     setAddQ]     = useState("");
@@ -1107,6 +987,11 @@ export default function ScoreTracker() {
 
   // ── Load on mount ──
   useEffect(()=>{
+    const code=APPLI_PUBLIQUE&&new URLSearchParams(window.location.search).get("partie");
+    if(code){   // invité : la partie vient du partage, rien n’est enregistré sur ce téléphone
+      setInvite({code:code.toUpperCase().slice(0,6)});setReady(true);setGroups(readLocal("groups"));
+      return;
+    }
     try{
       const d=JSON.parse(localStorage.getItem("sgt7")||"{}");
       if(d.players)setPlayers(d.players);if(d.gameName)setGName(d.gameName);if(d.round)setRound(d.round);
@@ -1118,6 +1003,10 @@ export default function ScoreTracker() {
       if(d.starter)setStarter(d.starter);
       setFrom(d.from||1);
       const n=JSON.parse(localStorage.getItem("sgt7n")||"null");if(n)setSavedN(n);
+    }catch{}
+    try{   // partage en cours : on le reprend
+      const p=APPLI_PUBLIQUE&&JSON.parse(localStorage.getItem("sgt_partage")||"null");
+      if(p?.code&&p?.key){setPartage(p);if(p.base){setLastRoll(p.base.lastRoll||null);setDeal(p.base.deal||null);setGST(p.base.debut||null);if(p.base.gameState==="ended")setWinner(p.base.players[0]||null);}}
     }catch{}
     loadedRef.current=true; setReady(true);
     setGroups(readLocal("groups"));
@@ -1187,31 +1076,23 @@ export default function ScoreTracker() {
 
   // ── Adjust (swipe, bonus, edit) ──
   const adjust=useCallback((id,delta,atRound=round,allowZero=false)=>{
-    if(!delta&&!allowZero)return;
+    if((!delta&&!allowZero)||droits.current.lecture)return;
     if("vibrate"in navigator)navigator.vibrate(delta>0?22:[22,12,22]);
     const p=playersRef.current.find(x=>x.id===id);if(!p)return;
     const ns=p.score+delta,time=new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
     saveUndo(playersRef.current);
     setPlayers(prev=>prev.map(x=>x.id===id?{...x,score:x.score+delta}:x));
-    const entry={id,name:p.name,delta,score:ns,round:atRound,time};
+    const entry={id,name:p.name,delta,score:ns,round:atRound,time,u:uid()+uid()};
     setHist(h=>{ const nh=[...h,entry]; return nh.length>MAX_HIST?nh.slice(-MAX_HIST):nh; });
     setFlashCt(f=>({...f,[id]:(f[id]||0)+1}));
-    // Supabase sync
-    if(isOnline&&supabase&&onlineCode){
-      const evId=uid();processedEventsRef.current.add(evId);
-      supabase.from("sgt_events").insert({id:evId,game_id:onlineCode,player_id:id,player_name:p.name,delta,score:ns,round:atRound,time}).then(()=>{}).catch(()=>{});
-    }
-  },[saveUndo,round,isOnline,onlineCode]);
+  },[saveUndo,round]);
 
   // ── Rename player ──
   const renamePlayer=useCallback((id,newName)=>{
     if(!newName)return;
     setPlayers(prev=>prev.map(p=>p.id===id?{...p,name:newName}:p));
     flash(`✏️ Renommé en ${newName}`);
-    if(isOnline&&supabase&&onlineCode){
-      supabase.from("sgt_players").update({name:newName}).eq("id",id).eq("game_id",onlineCode).then(()=>{}).catch(()=>{});
-    }
-  },[flash,isOnline,onlineCode]);
+  },[flash]);
 
   // ── Keyboard ──
   useEffect(()=>{
@@ -1241,10 +1122,7 @@ export default function ScoreTracker() {
     const u=new Set(next.map(pp=>pp.color.hex));setAddColor(PALETTE.find(c=>!u.has(c.hex))||PALETTE[0]);
     if(!savedNames.includes(name)){const nn=[...savedNames,name];setSavedN(nn);try{localStorage.setItem("sgt7n",JSON.stringify(nn));}catch{}}
     setAddQ("");setSugOpen(false);flash(`${name} rejoint la partie !`,addColor.hex);
-    if(isOnline&&supabase&&onlineCode){
-      supabase.from("sgt_players").insert({id:p.id,game_id:onlineCode,name,color_hex:addColor.hex,color_name:addColor.name,score:0,position:next.length-1}).then(()=>{}).catch(()=>{});
-    }
-  },[addQ,addColor,saveUndo,savedNames,flash,isOnline,onlineCode,gameState]);
+  },[addQ,addColor,saveUndo,savedNames,flash,gameState]);
 
   const removePlayer=useCallback((id)=>{saveUndo(playersRef.current);setPlayers(p=>p.filter(x=>x.id!==id));if(selected===id)setSelected(null);setCR(null);},[saveUndo,selected]);
   const changeColor=useCallback((id,color)=>setPlayers(p=>p.map(x=>x.id===id?{...x,color}:x)),[]);
@@ -1270,9 +1148,6 @@ export default function ScoreTracker() {
     if(!added.length){flash("Ces joueurs sont déjà là !");return;}
     saveUndo(here);setPlayers([...here,...added]);
     flash(`👥 ${g.name} : ${added.length} joueur${added.length>1?"s":""} ajouté${added.length>1?"s":""}`);
-    if(isOnline&&supabase&&onlineCode){
-      added.forEach((p,i)=>supabase.from("sgt_players").insert({id:p.id,game_id:onlineCode,name:p.name,color_hex:p.color.hex,color_name:p.color.name,score:0,position:here.length+i}).then(()=>{}).catch(()=>{}));
-    }
   };
   const saveGroup=()=>{
     const name=groupName.trim();
@@ -1300,7 +1175,7 @@ export default function ScoreTracker() {
   // ── Manche suivante : garder les scores, ou repartir de 0 ──
   const nextRound=()=>{
     const ending=gameState==="playing"&&(limitHit||(maxRounds!==null&&round>=maxRounds));
-    const ask=gameState!=="ended"&&!ending&&!isOnline&&players.some(p=>p.score!==0)&&!history.some(e=>e.round>round);
+    const ask=gameState!=="ended"&&!ending&&players.some(p=>p.score!==0)&&!history.some(e=>e.round>round);
     if(ask)setAskRound(true);else setRound(r=>r+1);
   };
   const restartRound=()=>{
@@ -1349,7 +1224,7 @@ export default function ScoreTracker() {
   const fromStart=useRef(false);   // la liste des jeux a été ouverte par « Débuter »
   const choosePreset=(preset)=>{
     applyPreset(preset);
-    if(preset===QUICK_PRESET&&fromStart.current&&gameState==="idle")launch();   // partie rapide : on démarre tout de suite
+    if(preset===QUICK_PRESET&&fromStart.current&&gameState==="idle")demarrer();   // partie rapide : on démarre tout de suite
     fromStart.current=false;
   };
 
@@ -1357,11 +1232,20 @@ export default function ScoreTracker() {
   const startGame=()=>{
     if(players.length<2){flash("Il faut au moins 2 joueurs !");return;}
     if(!gamePreset){fromStart.current=true;setShowPr(true);return;}
-    launch();
+    demarrer();
   };
-  const launch=()=>{
+  // Des points existent déjà : on prévient avant de repartir de 0
+  const demarrer=()=>{
+    if(!players.some(p=>p.score!==0)&&!history.length){launch();return;}
+    setToast(null);   // le message du jeu choisi ne doit pas cacher la question
+    setAsk({title:"Réinitialiser les scores ?",text:"Les scores vont être réinitialisés : tous les joueurs repartent à 0 et la partie démarre.",ok:"Démarrer à 0",run:()=>{
+      setPlayers(ps=>ps.map(p=>({...p,score:0})));setHist([]);setRound(1);setFrom(1);setUndo([]);setFlashCt({});setSelected(null);
+      launch(1);
+    }});
+  };
+  const launch=(manche=round)=>{
     setGameSt("playing");setGST(Date.now());setElapsed(0);
-    if(!starterAt(round)){setSelected(null);setTab("wheel");flash("Désignez le premier joueur : roue ou cartes","#16a34a");return;}
+    if(!starterAt(manche)){setSelected(null);setTab("wheel");flash("Désignez le premier joueur : roue ou cartes","#16a34a");return;}
     flash("La partie a commencé ! 🎮","#16a34a");
   };
   const endGame=useCallback(()=>{
@@ -1414,65 +1298,75 @@ export default function ScoreTracker() {
   useEffect(()=>{setWheelBusy(false);},[tab,firstMode]);
   const handleWheel=(w)=>{setWheelBusy(false);setStarter({id:w.id,round});const time=new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});setWHist(h=>[{id:uid(),name:w.name,color:w.color.hex,time,date:new Date().toLocaleDateString("fr-FR")},...h].slice(0,10));};
 
-  // ── Supabase online ──
-  const subscribeToGame=useCallback((gameId)=>{
-    if(!supabase)return;
-    const ch=supabase.channel(`sgt:${gameId}`)
-      .on("postgres_changes",{event:"INSERT",schema:"public",table:"sgt_events",filter:`game_id=eq.${gameId}`},payload=>{
-        const ev=payload.new;
-        if(processedEventsRef.current.has(ev.id))return;
-        processedEventsRef.current.add(ev.id);
-        setPlayers(prev=>prev.map(p=>p.id===ev.player_id?{...p,score:ev.score}:p));
-        setHist(h=>{const nh=[...h,{id:ev.player_id,name:ev.player_name,delta:ev.delta,score:ev.score,round:ev.round,time:ev.time}];return nh.length>MAX_HIST?nh.slice(-MAX_HIST):nh;});
-        setFlashCt(f=>({...f,[ev.player_id]:(f[ev.player_id]||0)+1}));
-      })
-      .on("postgres_changes",{event:"INSERT",schema:"public",table:"sgt_players",filter:`game_id=eq.${gameId}`},payload=>{
-        const p=payload.new;
-        setPlayers(prev=>{if(prev.find(x=>x.id===p.id))return prev;return[...prev,{id:p.id,name:p.name,color:{hex:p.color_hex,name:p.color_name||""},score:p.score}];});
-      })
-      .on("postgres_changes",{event:"UPDATE",schema:"public",table:"sgt_players",filter:`game_id=eq.${gameId}`},payload=>{
-        const p=payload.new;setPlayers(prev=>prev.map(x=>x.id===p.id?{...x,name:p.name}:x));
-      })
-      .subscribe(s=>{setOnlineSt(s==="SUBSCRIBED"?"connected":s==="CHANNEL_ERROR"?"error":"connecting");});
-    channelRef.current=ch;
-  },[]);
-
-  const createOnlineGame=useCallback(async()=>{
-    if(!supabase)return;setOnlineSt("connecting");
-    try{
-      const gId=uid().slice(0,6).toUpperCase();
-      await supabase.from("sgt_games").insert({id:gId,name:gameName,state:gameState,round,target_score:targetScore,lowest_wins:lowestWins});
-      for(const p of playersRef.current){
-        await supabase.from("sgt_players").insert({id:p.id,game_id:gId,name:p.name,color_hex:p.color.hex,color_name:p.color.name,score:p.score,position:displayOrder.indexOf(p.id)});
-      }
-      setOnlineCode(gId);setIsOnline(true);subscribeToGame(gId);setShowOnl(false);
-      flash(`Partie en ligne créée — code : ${gId} 🌐`,"#4ade80");
-    }catch(e){setOnlineSt("error");flash("Erreur de connexion");}
-  },[gameName,gameState,round,targetScore,lowestWins,displayOrder,subscribeToGame,flash]);
-
-  const joinOnlineGame=useCallback(async(code)=>{
-    if(!supabase||!code)return;const gId=code.toUpperCase();setOnlineSt("connecting");
-    try{
-      const{data:game,error}=await supabase.from("sgt_games").select().eq("id",gId).single();
-      if(error||!game){flash("Code introuvable");setOnlineSt("error");return;}
-      const{data:ps}=await supabase.from("sgt_players").select().eq("game_id",gId).order("position");
-      const{data:evs}=await supabase.from("sgt_events").select().eq("game_id",gId).order("created_at");
-      const pMap={};(ps||[]).forEach(p=>{pMap[p.id]={id:p.id,name:p.name,color:{hex:p.color_hex,name:p.color_name||""},score:p.score};});
-      (evs||[]).forEach(e=>{processedEventsRef.current.add(e.id);if(pMap[e.player_id])pMap[e.player_id].score=e.score;});
-      const pArr=Object.values(pMap);
-      setPlayers(pArr);setGName(game.name);setRound(game.round||1);setFrom(1);
-      if(game.target_score!=null)setTarget(game.target_score);
-      if(game.lowest_wins!=null)setLowest(game.lowest_wins);
-      setStarter(null);setOnlineCode(gId);setIsOnline(true);subscribeToGame(gId);setShowOnl(false);
-      flash(`Rejoint la partie ${gId} ! 🌐`,"#4ade80");
-    }catch{flash("Erreur de connexion");setOnlineSt("error");}
-  },[subscribeToGame,flash]);
-
-  const leaveOnline=useCallback(()=>{
-    if(channelRef.current)supabase?.removeChannel(channelRef.current);
-    channelRef.current=null;setIsOnline(false);setOnlineCode(null);setOnlineSt("");
-    flash("Déconnecté de la partie en ligne");
-  },[flash]);
+  // ── Partage en direct ──
+  const session=useMemo(()=>invite||partage,[invite,partage]);
+  const etatPartage={id:gameId,name:gameName,players,history,round,from:fromRound,gameState,targetScore,lowestWins,maxRounds,preset:gamePreset,
+    order:displayOrder,starter,debut:gameStartTime,wheel:wheelHist,dice:diceHist,lastRoll,deal};
+  // Affiche ce qui vient des autres appareils
+  const appliquer=(n,avant)=>{
+    const anciens=new Map(avant.players.map(p=>[p.id,p]));
+    const neufs=new Map(n.players.map(p=>[p.id,p]));
+    const autre=n.id!==avant.id;
+    playersRef.current=n.players;
+    setGameId(n.id);setGName(n.name);setPlayers(n.players);setHist(n.history||[]);setRound(n.round);setFrom(n.from||1);
+    setGameSt(n.gameState);setTarget(n.targetScore??null);setLowest(!!n.lowestWins);setMaxRnd(n.maxRounds??null);setPreset(n.preset??null);
+    setDispOrder(n.order||[]);setStarter(n.starter||null);setGST(n.debut||null);setWHist(n.wheel||[]);setDHist(n.dice||[]);setLastRoll(n.lastRoll||null);setDeal(n.deal||null);
+    setWinner(n.gameState==="ended"?winnersOf(n.players,n.lowestWins)[0]||null:null);
+    if(n.gameState==="ended"&&avant.gameState==="playing"&&!autre)playVictorySound();
+    if(!autre)setFlashCt(c=>{const m={...c};n.players.forEach(p=>{const a=anciens.get(p.id);if(a&&a.score!==p.score)m[p.id]=(m[p.id]||0)+1;});return m;});
+    // « Annuler » ne doit défaire que mes propres gestes
+    setUndo(u=>{
+      if(autre||(n.from||1)!==(avant.from||1))return[];
+      const h=new Set((avant.history||[]).map(cle)),nh=new Set((n.history||[]).map(cle));
+      const arrives=(n.history||[]).filter(e=>!h.has(cle(e)));
+      return u.map(s=>({...s,
+        players:[...s.players.filter(p=>neufs.has(p.id)||!anciens.has(p.id)).map(p=>{const a=anciens.get(p.id),x=neufs.get(p.id);return a&&x?{...p,name:x.name,color:x.color,score:p.score+(x.score-a.score)}:p;}),
+          ...n.players.filter(p=>!anciens.has(p.id))],
+        hist:[...s.hist.filter(e=>nh.has(cle(e))||!h.has(cle(e))),...arrives]}));
+    });
+  };
+  const memoriser=(base,version)=>{if(!partage||invite)return;try{localStorage.setItem("sgt_partage",JSON.stringify({...partage,base,version}));}catch{}};
+  const droitEcrire=useRef(false);
+  const statut=usePartage({session,pret:ready,ecrire:droitEcrire.current,etat:etatPartage,appliquer,memoriser});
+  droitEcrire.current=!invite||(statut.recu&&statut.open&&statut.lien!=="fini");
+  const lecture=!!invite&&!droitEcrire.current;
+  droits.current.lecture=lecture;
+  const oublierPartage=()=>{try{localStorage.removeItem("sgt_partage");}catch{}setPartage(null);};
+  useEffect(()=>{if(partage&&!invite&&(statut.lien==="fini"||statut.lien==="introuvable")){oublierPartage();if(!APPLI_PUBLIQUE)flash("Le partage est terminé");}},[statut.lien]); // eslint-disable-line
+  const creer=async(open)=>{
+    try{const p=await creerPartage(etatPartage,open);try{localStorage.setItem("sgt_partage",JSON.stringify(p));}catch{}setPartage(p);}
+    catch(e){throw new Error(MESSAGES[e.message]||MESSAGES.base);}
+  };
+  const arreterPartage=()=>{appel("end",{code:partage.code,key:partage.key}).catch(()=>{});oublierPartage();setShowOnl(false);flash(APPLI_PUBLIQUE?"Nouveau code en préparation":"Partage arrêté");};
+  const changerMode=async(open)=>{
+    try{if(!await appel("mode",{code:partage.code,key:partage.key,open}))throw new Error("base");}
+    catch(e){throw new Error(MESSAGES[e.message]||MESSAGES.base);}
+  };
+  // Appli de parties : toute partie a un code dès le premier joueur (modifiable par le chef seul au départ)
+  const [erreurCode,setErreurCode]=useState("");
+  const [essai,setEssai]=useState(0);
+  const creation=useRef(false);
+  useEffect(()=>{
+    if(!APPLI_PUBLIQUE||!ready||invite||partage||!players.length||creation.current)return;
+    if(new URLSearchParams(window.location.search).get("partie"))return;
+    creation.current=true;
+    creer(false).then(()=>setErreurCode(""))
+      .catch(e=>{setErreurCode(e.message);setTimeout(()=>setEssai(n=>n+1),15000);})
+      .finally(()=>{creation.current=false;});
+  },[ready,invite,partage,players.length,essai]); // eslint-disable-line
+  const rejoindre=(code)=>{window.location.assign(`${window.location.pathname}?partie=${code}`);};
+  const quitterInvite=()=>{window.location.assign(window.location.pathname);};
+  // Lecture seule : on peut regarder partout, mais les gestes de modification sont bloqués
+  const garde=(e)=>{
+    if(!lecture||e.target.closest("[data-libre]"))return;
+    e.stopPropagation();
+    if(e.type==="click"){e.preventDefault();flash("👀 Lecture seule : le chef de partie modifie la partie");}
+  };
+  // Premier joueur déjà désigné dans une partie partagée : un invité doit confirmer avant de refaire le tirage
+  const [refaire,setRefaire]=useState(false);
+  useEffect(()=>{setRefaire(false);},[tab,round]);
+  const dejaDesigne=!!session&&players.find(p=>p.id===starterAt(round));
+  const tirageBloque=!!invite&&(lecture||(!!dejaDesigne&&!refaire));
 
   // ── Drag reorder ──
   const startDrag=useCallback((e,id)=>{const bO=displayOrder.filter(xid=>players.find(p=>p.id===xid));const snap={};bO.forEach(bid=>{const el=rowRefs.current[bid];if(el){const r=el.getBoundingClientRect();snap[bid]=r.top+r.height/2;}});dragSnapRef.current={order:bO,midpoints:snap};setDragging({id,overIdx:bO.indexOf(id),baseOrder:bO});},[displayOrder,players]);
@@ -1499,11 +1393,12 @@ export default function ScoreTracker() {
   const isEnded    = gameState==="ended";
   const histByP    = useMemo(()=>{const m={};history.forEach(h=>{if(h.round<fromRound)return;if(!m[h.id])m[h.id]=[];m[h.id].push(h);});return m;},[history,fromRound]);
   // Dernier coup annulable (affiché sur le bouton)
-  const lastMove   = undo.length&&history.length&&undo[undo.length-1].hist[undo[undo.length-1].hist.length-1]!==history[history.length-1]?history[history.length-1]:null;
+  const avantDernier = new Set((undo[undo.length-1]?.hist||[]).map(cle));
+  const lastMove   = undo.length?[...history].reverse().find(e=>!avantDernier.has(cle(e)))||null:null;
   const lastReset  = !!undo[undo.length-1]?.from;   // le dernier geste est une remise à 0 de manche
   const dragHandlers={onDown:startDrag,onMove:moveDrag,onUp:endDrag};
 
-  const canAdd    = gameState==="idle";
+  const canAdd    = gameState==="idle"&&!lecture;
   const addBarH   = tab==="scores"&&canAdd?(isMobile?96:90):0;
   const bottomPad = addBarH+24;
 
@@ -1535,22 +1430,40 @@ export default function ScoreTracker() {
     {icon:"👥", label:"Groupes de joueurs",  action:()=>{setShowGrp(true);setOvf(false);}},
     {icon:"📂", label:"Parties sauveg.",  action:()=>{setShowPk(true);setOvf(false);}},
     {icon:"📈", label:"Stats inter-parties",action:()=>{setShowSt(true);setOvf(false);}},
-    {icon:isOnline?"🔴":"🌐",label:isOnline?"Partie en ligne ✓":"Jouer en ligne",action:()=>{setShowOnl(true);setOvf(false);}},
+    ...(APPLI_PUBLIQUE?[{icon:session?"🔴":"🌐",label:session?"Partie partagée ✓":"Partager la partie",action:()=>{setShowOnl(true);setOvf(false);}}]:[]),
     {icon:"🔄", label:"Remettre à zéro",  action:()=>{setSR(true);setOvf(false);}},
     ...(isMobile?[{icon:dark?"☀️":"🌙",label:dark?"Thème clair":"Thème sombre",action:()=>{setDark(!dark);setOvf(false);}}]:[]),
   ];
 
+  // Rejoindre la partie d’un autre : code à 6 caractères (ou lien collé en entier)
+  const saisirCode=(v)=>setJoinCode((v.match(/partie=([a-z0-9]+)/i)?.[1]??v).toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,6));
+  const ouvrirCode=()=>{setJoinCode("");setShowJoin(true);setOvf(false);};
+  if(APPLI_PUBLIQUE&&!invite)overflowActions.unshift({icon:"🔑",label:"Rejoindre une partie",action:ouvrirCode});
+
+  // Un invité n’a pas les actions qui touchent à son propre téléphone
+  const GARDEES=["Partie partagée ✓","Partager la partie","Historique","Copier résumé","Exporter CSV","Thème clair","Thème sombre"];
+  const actions=!invite?overflowActions:overflowActions.filter(a=>!["Parties sauveg.","Stats inter-parties"].includes(a.label)&&(!lecture||GARDEES.includes(a.label)));
+
   const hdrBtn={minWidth:40,height:40,padding:"0 10px",borderRadius:10,border:`1px solid ${D.brd}`,background:"transparent",color:D.txt,cursor:"pointer",fontSize:13,fontWeight:700,flexShrink:0};
   const mainBtn={height:40,padding:"0 12px",borderRadius:10,border:"none",cursor:"pointer",fontWeight:800,fontSize:13,flexShrink:0};
 
+  if(invite&&!statut.recu)return(
+    <div data-attente style={{minHeight:"100dvh",background:D.bg,color:D.txt,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16,padding:24,textAlign:"center",fontFamily:"system-ui,sans-serif"}}>
+      <div style={{fontSize:40}}>{statut.lien&&statut.lien!=="ok"?"🔍":"⏳"}</div>
+      <div role="status" style={{fontWeight:700}}>{statut.lien==="introuvable"?`Aucune partie avec le code ${invite.code}.`:statut.lien&&statut.lien!=="ok"?(MESSAGES[statut.lien]||MESSAGES.reseau):"Connexion à la partie…"}</div>
+      <button onClick={quitterInvite} style={{minHeight:46,padding:"0 22px",borderRadius:12,border:`1px solid ${D.brd}`,background:D.card,color:D.txt,fontWeight:800,cursor:"pointer"}}>Quitter</button>
+    </div>
+  );
   return(
-    <div style={{minHeight:"100dvh",background:D.bg,color:D.txt,fontFamily:"'Sora',sans-serif",transition:"background .3s",cursor:dragging?"grabbing":"auto"}}>
+    <div data-lecture={lecture?"1":undefined} onClickCapture={garde} onPointerDownCapture={garde} onTouchStartCapture={garde} style={{minHeight:"100dvh",background:D.bg,color:D.txt,fontFamily:"'Sora',sans-serif",transition:"background .3s",cursor:dragging?"grabbing":"auto"}}>
       <style>{GLOBAL_CSS}</style>
 
       {/* ════ HEADER ════ */}
       <header style={{position:"sticky",top:0,zIndex:40,background:D.hbg,backdropFilter:"blur(16px)",borderBottom:`1px solid ${D.brd}`}}>
         <div style={{maxWidth:isWide?1100:900,margin:"0 auto",padding:isMobile?"10px 10px 6px":"10px 16px 6px",display:"flex",alignItems:"center",gap:8}}>
-          <button onClick={()=>router.push("/")} aria-label="Retour à l'accueil" title="Retour à l'accueil" style={{...hdrBtn,fontSize:18}}>←</button>
+          {invite
+            ?<button data-libre onClick={quitterInvite} aria-label="Quitter la partie" title="Quitter la partie" style={{...hdrBtn,fontSize:18}}>←</button>
+            :<button onClick={()=>router.push("/")} aria-label="Retour à l'accueil" title="Retour à l'accueil" style={{...hdrBtn,fontSize:18}}>←</button>}
           <div style={{flex:1,minWidth:0}}>
             {editName
               ?<input ref={nameRef} value={gameName} onChange={e=>setGName(e.target.value)} onBlur={()=>setEditName(false)} onKeyDown={e=>{if(e.key==="Enter"||e.key==="Escape")setEditName(false);}} autoFocus aria-label="Nom de la partie" style={{background:"transparent",border:"none",borderBottom:`2px solid ${D.acc}`,color:D.txt,fontWeight:800,fontSize:15,width:"100%"}}/>
@@ -1565,23 +1478,34 @@ export default function ScoreTracker() {
               {targetScore!=null&&<span style={{color:D.acc}}>🎯 {targetScore}</span>}
               {maxRounds!=null&&<span>{maxRounds} manches</span>}
               {lowestWins&&<span style={{color:"#60a5fa"}}>↓ min gagne</span>}
-              {isOnline&&<span style={{color:"#22c55e"}}>🌐 {onlineCode}{onlineStatus==="connected"?"":" …"}</span>}
+              {!APPLI_PUBLIQUE&&session&&<span data-partage style={{color:statut.lien==="ok"?"#22c55e":"#ef4444"}}>🌐 {session.code}{statut.lien==="ok"?" · en direct":" …"}</span>}
             </div>
           </div>
-          {gameState==="idle"&&players.length>=2&&<button onClick={startGame} style={{...mainBtn,background:"#16a34a",color:"#fff"}}>▶ Débuter</button>}
-          {isPlaying&&<button onClick={endGame} style={{...mainBtn,background:"#ef4444",color:"#fff"}}>⏹ Terminer</button>}
-          {isEnded&&<button onClick={newGame} style={{...mainBtn,background:D.acc,color:"#111"}}>🔁 Nouvelle</button>}
-          {!isMobile&&<button onClick={doUndo} disabled={!undo.length} title="Annuler (Ctrl+Z)" style={{...hdrBtn,opacity:undo.length?1:.4}}>↩ Annuler</button>}
-          {!isMobile&&<button onClick={()=>setDark(!dark)} aria-label="Changer de thème" style={hdrBtn}>{dark?"☀️":"🌙"}</button>}
-          <button onClick={()=>setOvf(o=>!o)} aria-expanded={overflowOpen} aria-label="Menu" style={{...hdrBtn,borderColor:overflowOpen?D.acc:D.brd}}>{isMobile?"⋯":"☰ Menu"}</button>
+          {!lecture&&gameState==="idle"&&players.length>=2&&<button onClick={startGame} style={{...mainBtn,background:"#16a34a",color:"#fff"}}>▶ Débuter</button>}
+          {!lecture&&isPlaying&&<button onClick={endGame} style={{...mainBtn,background:"#ef4444",color:"#fff"}}>⏹ Terminer</button>}
+          {!lecture&&isEnded&&<button onClick={newGame} style={{...mainBtn,background:D.acc,color:"#111"}}>🔁 Nouvelle</button>}
+          {!isMobile&&!lecture&&<button onClick={doUndo} disabled={!undo.length} title="Annuler (Ctrl+Z)" style={{...hdrBtn,opacity:undo.length?1:.4}}>↩ Annuler</button>}
+          {!isMobile&&<button data-libre onClick={()=>setDark(!dark)} aria-label="Changer de thème" style={hdrBtn}>{dark?"☀️":"🌙"}</button>}
+          <button data-libre onClick={()=>setOvf(o=>!o)} aria-expanded={overflowOpen} aria-label="Menu" style={{...hdrBtn,borderColor:overflowOpen?D.acc:D.brd}}>{isMobile?"⋯":"☰ Menu"}</button>
         </div>
+        {APPLI_PUBLIQUE&&(
+          <div data-libre style={{maxWidth:isWide?1100:900,margin:"0 auto",padding:`0 ${isMobile?10:16}px 6px`,display:"flex",alignItems:"center",gap:8}}>
+            <button data-partage onClick={()=>setShowOnl(true)} title="Partager la partie"
+              style={{flex:1,minWidth:0,minHeight:40,padding:"0 10px",borderRadius:10,border:`1px dashed ${session&&statut.lien==="ok"?"#22c55e":D.brd}`,background:"transparent",color:D.txt,cursor:"pointer",textAlign:"left",fontSize:12,fontWeight:700,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+              {session
+                ?<>🌐 Code <span className="mono" style={{fontSize:16,fontWeight:800,letterSpacing:2}}>{session.code}</span><span style={{color:statut.lien==="ok"?"#22c55e":"#ef4444"}}>{statut.lien==="ok"?" ●":" …"}</span></>
+                :<span style={{color:erreurCode?"#ef4444":D.sub}}>{erreurCode||(players.length?"Code en préparation…":"Ajoutez un joueur : un code sera créé")}</span>}
+            </button>
+            {!invite&&<button onClick={ouvrirCode} aria-label="Rejoindre une partie avec un code" style={{...hdrBtn,whiteSpace:"nowrap"}}>🔑 Rejoindre</button>}
+          </div>
+        )}
         {/* Tabs */}
         <div style={{maxWidth:isWide?1100:900,margin:"0 auto",padding:`0 ${isMobile?8:16}px`}}>
-          <div className="tabs-scroll">
+          <div data-libre className="tabs-scroll">
             {TABS.map(t=>(
-              <button key={t.key} className="tab-btn" onClick={()=>setTab(t.key)} aria-selected={tab===t.key} role="tab"
+              <button key={t.key} data-onglet={t.key} className="tab-btn" onClick={()=>setTab(t.key)} aria-selected={tab===t.key} role="tab"
                 style={{padding:"8px 4px",whiteSpace:"nowrap",border:"none",borderRadius:"10px 10px 0 0",background:tab===t.key?D.card:"transparent",color:tab===t.key?D.txt:D.sub,fontWeight:tab===t.key?800:600,fontSize:isMobile?13:11,cursor:"pointer",borderBottom:tab===t.key?`2px solid ${D.acc}`:"2px solid transparent",minHeight:36}}>
-                {t.label}
+                {t.key==="wheel"&&dejaDesigne?t.label.replace("👆","✅"):t.label}
               </button>
             ))}
           </div>
@@ -1590,12 +1514,12 @@ export default function ScoreTracker() {
 
       {/* Overflow menu */}
       {overflowOpen&&isMobile&&(
-        <div className="overlay fade-in" onClick={()=>setOvf(false)}>
+        <div data-libre className="overlay fade-in" onClick={()=>setOvf(false)}>
           <div className="slide-up-sheet safe-bottom" onClick={e=>e.stopPropagation()}
             style={{position:"fixed",bottom:0,left:0,right:0,zIndex:55,background:D.card,borderRadius:"22px 22px 0 0",padding:"14px 12px 12px",maxHeight:"80dvh",overflowY:"auto"}}>
             <div style={{width:36,height:4,borderRadius:2,background:"rgba(128,128,128,0.3)",margin:"0 auto 14px"}}/>
             <div style={{fontWeight:800,fontSize:16,marginBottom:10,paddingLeft:6}}>Actions</div>
-            {overflowActions.map(({icon,label,action,disabled})=>(
+            {actions.map(({icon,label,action,disabled})=>(
               <button key={label} className="overflow-menu-item" onClick={action} disabled={disabled}
                 style={{color:disabled?D.sub+"55":D.txt,opacity:disabled?.5:1}}>
                 <span style={{fontSize:18,minWidth:28}}>{icon}</span><span>{label}</span>
@@ -1607,9 +1531,9 @@ export default function ScoreTracker() {
 
       {overflowOpen&&!isMobile&&(
         <>
-          <div onClick={()=>setOvf(false)} style={{position:"fixed",inset:0,zIndex:54}}/>
-          <div className="fade-in" role="menu" style={{position:"fixed",top:58,right:`max(16px, calc((100vw - ${isWide?1100:900}px) / 2 + 16px))`,zIndex:55,width:250,maxHeight:"80vh",overflowY:"auto",background:D.card,border:`1px solid ${D.brd}`,borderRadius:14,padding:6,boxShadow:"0 12px 40px rgba(0,0,0,.3)"}}>
-            {overflowActions.map(({icon,label,action,disabled})=>(
+          <div data-libre onClick={()=>setOvf(false)} style={{position:"fixed",inset:0,zIndex:54}}/>
+          <div data-libre className="fade-in" role="menu" style={{position:"fixed",top:58,right:`max(16px, calc((100vw - ${isWide?1100:900}px) / 2 + 16px))`,zIndex:55,width:250,maxHeight:"80vh",overflowY:"auto",background:D.card,border:`1px solid ${D.brd}`,borderRadius:14,padding:6,boxShadow:"0 12px 40px rgba(0,0,0,.3)"}}>
+            {actions.map(({icon,label,action,disabled})=>(
               <button key={label} role="menuitem" className="overflow-menu-item" onClick={()=>{action();setOvf(false);}} disabled={disabled} style={{color:D.txt,opacity:disabled?.4:1,padding:"10px 12px",fontSize:13}}>
                 <span style={{fontSize:16,minWidth:28}}>{icon}</span><span>{label}</span>
               </button>
@@ -1624,7 +1548,7 @@ export default function ScoreTracker() {
         const bg=draw?"#475569":w.color.hex;
         return(
         <div data-fin className="slide-up" role="status" style={{position:"relative",background:`linear-gradient(135deg,${bg},${bg}99)`,padding:"18px 52px",textAlign:"center"}}>
-          <button onClick={()=>setBannerOff(true)} aria-label="Fermer l’écran de victoire"
+          <button data-libre onClick={()=>setBannerOff(true)} aria-label="Fermer l’écran de victoire"
             style={{position:"absolute",top:8,right:10,width:40,height:40,borderRadius:"50%",border:"2px solid rgba(255,255,255,.7)",background:"rgba(0,0,0,.3)",color:"#fff",fontSize:18,fontWeight:800,cursor:"pointer"}}>✕</button>
           <div style={{fontSize:28,marginBottom:4}}>{draw?"🤝":"🏆"}</div>
           <div style={{fontWeight:800,fontSize:isMobile?18:20,color:"#fff",marginBottom:3}}>{draw?"Match nul !":`${w.name} remporte la partie !`}</div>
@@ -1634,7 +1558,7 @@ export default function ScoreTracker() {
       })()}
 
       {/* Fin de partie à confirmer */}
-      {isPlaying&&(limitHit||(maxRounds!==null&&round===maxRounds))&&(
+      {!lecture&&isPlaying&&(limitHit||(maxRounds!==null&&round===maxRounds))&&(
         <div role="status" style={{maxWidth:isWide?1100:900,margin:"10px auto 0",padding:"0 8px"}}>
           <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",borderRadius:12,border:`1px solid ${D.acc}`,background:D.acc+"22"}}>
             <span style={{flex:1,fontSize:12,fontWeight:700}}>
@@ -1647,6 +1571,10 @@ export default function ScoreTracker() {
 
       <main style={{maxWidth:isWide?1100:900,margin:"0 auto",padding:`12px ${isMobile?8:12}px ${bottomPad}px`,overflow:"visible"}}>
 
+        {lecture&&<div data-droit role="status" style={{marginBottom:10,padding:"10px 12px",borderRadius:12,border:`1px solid ${D.brd}`,background:D.card,fontSize:13,fontWeight:700,textAlign:"center"}}>
+          {statut.lien==="fini"?"Le partage est arrêté.":"👀 Lecture seule : la partie se met à jour toute seule."}</div>}
+        {!!invite&&!lecture&&statut.lien!=="ok"&&<div role="status" style={{marginBottom:10,fontSize:13,fontWeight:700,textAlign:"center",color:"#ef4444"}}>Connexion perdue, nouvel essai…</div>}
+
         {/* ═══ SCORES ═══ */}
         {tab==="scores"&&(
           <div style={{overflow:"visible"}}>
@@ -1658,7 +1586,7 @@ export default function ScoreTracker() {
               <button onClick={()=>setShowGrp(true)} style={{...hdrBtn,marginLeft:"auto"}}>👥 Groupes</button>
             </div>
             {players.length>0&&(
-              <div role="group" aria-label="Affichage" style={{display:"flex",gap:4,padding:4,marginBottom:12,borderRadius:12,background:D.card,border:`1px solid ${D.brd}`}}>
+              <div data-libre role="group" aria-label="Affichage" style={{display:"flex",gap:4,padding:4,marginBottom:12,borderRadius:12,background:D.card,border:`1px solid ${D.brd}`}}>
                 {[["cards","🃏 Cartes"],["sheet","📋 Feuille"]].map(([k,l])=>(
                   <button key={k} aria-pressed={view===k} onClick={()=>{setView(k);if(k==="sheet")setSelected(null);}}
                     style={{flex:1,height:36,borderRadius:9,border:"none",cursor:"pointer",fontWeight:800,fontSize:13,background:view===k?D.acc+"33":"transparent",color:view===k?D.txt:D.sub}}>{l}</button>
@@ -1743,29 +1671,35 @@ export default function ScoreTracker() {
               })}
             </div>
 
-            {players.length>1&&<div style={isWide?{position:"sticky",top:110,marginTop:-14}:undefined}><MiniLeaderboard players={players} lowestWins={lowestWins} targetScore={targetScore} D={D} dark={dark} isMobile={isMobile}/></div>}
+            {players.length>1&&<div style={isWide?{position:"sticky",top:APPLI_PUBLIQUE?156:110,marginTop:-14}:undefined}><MiniLeaderboard players={players} lowestWins={lowestWins} targetScore={targetScore} D={D} dark={dark} isMobile={isMobile}/></div>}
             </div>
           </div>
         )}
 
         {/* ═══ DÉS ═══ */}
         {tab==="dice"&&(
-          <DiceTable D={D} dark={dark} isMobile={isMobile} DieFace={DieFace} playSound={playDiceSound}
+          <div data-libre><DiceTable D={D} dark={dark} isMobile={isMobile} DieFace={DieFace} playSound={playDiceSound}
             last={lastRoll} setLast={setLastRoll} history={diceHist} setHistory={setDHist}
             players={curOrder.map(id=>players.find(p=>p.id===id)).filter(Boolean)} who={diceWho} setWho={setDiceWho}
-            onApply={(p,total)=>{adjust(p.id,total);flash(`+${total} pts → ${p.name}`,p.color.hex);}}/>
+            onApply={(p,total)=>{if(lecture){flash("👀 Lecture seule : les points ne sont pas ajoutés");return;}adjust(p.id,total);flash(`+${total} pts → ${p.name}`,p.color.hex);}}/></div>
         )}
 
         {/* ═══ ROUE ═══ */}
         {tab==="wheel"&&(
           <div style={{display:"flex",flexDirection:"column",gap:12}}>
-            <div role="group" aria-label="Mode de tirage" style={{display:"flex",gap:4,padding:4,borderRadius:12,background:D.card,border:`1px solid ${D.brd}`}}>
+            {dejaDesigne&&invite&&!refaire&&(
+              <div data-deja style={{padding:"12px 14px",borderRadius:12,border:`1px solid ${D.acc}`,background:D.acc+"22",fontSize:13,fontWeight:700,textAlign:"center"}}>
+                ✓ Premier joueur déjà désigné : <span style={{color:dejaDesigne.color.hex}}>{dejaDesigne.name}</span> commence la manche {round}
+                {!lecture&&<div><button onClick={()=>setRefaire(true)} style={{marginTop:8,minHeight:40,padding:"0 14px",borderRadius:10,border:`1px solid ${D.brd}`,background:D.card,color:D.txt,fontWeight:800,cursor:"pointer"}}>Refaire le tirage</button></div>}
+              </div>
+            )}
+            <div data-libre role="group" aria-label="Mode de tirage" style={{display:"flex",gap:4,padding:4,borderRadius:12,background:D.card,border:`1px solid ${D.brd}`}}>
               {[["wheel","🎡 Roue"],["cards","🎴 Cartes"]].map(([k,l])=>(
                 <button key={k} aria-pressed={firstMode===k} onClick={()=>setFirstMode(k)}
                   style={{flex:1,height:38,borderRadius:9,border:"none",cursor:"pointer",fontWeight:800,fontSize:13,background:firstMode===k?D.acc+"33":"transparent",color:firstMode===k?D.txt:D.sub}}>{l}</button>
               ))}
             </div>
-            <div style={{background:D.card,border:`1px solid ${D.brd}`,borderRadius:16,padding:isMobile?16:22,display:"flex",flexDirection:"column",alignItems:"center"}}>
+            <div data-tirage inert={tirageBloque?"":undefined} style={{background:D.card,border:`1px solid ${D.brd}`,borderRadius:16,padding:isMobile?16:22,display:"flex",flexDirection:"column",alignItems:"center",opacity:tirageBloque?.45:1,filter:tirageBloque?"grayscale(.8)":"none"}}>
               {players.length>1&&(()=>{
                 const s=players.find(p=>p.id===starterAt(round));
                 if(wheelBusy&&firstMode==="wheel")return<div style={{marginBottom:12,fontSize:14,fontWeight:700}}>La roue tourne…</div>;
@@ -1801,7 +1735,7 @@ export default function ScoreTracker() {
         )}
 
         {/* ═══ SABLIER ═══ */}
-        {tab==="timer"&&<SandTimer D={D} dark={dark} onAlarm={playAlarmSound} onStart={playStartSound}/>}
+        {tab==="timer"&&<div data-libre><SandTimer D={D} dark={dark} onAlarm={playAlarmSound} onStart={playStartSound}/></div>}
       </main>
 
       {/* ════ BARRE AJOUT ════ */}
@@ -1930,7 +1864,7 @@ export default function ScoreTracker() {
             ))}
           </div>
           {!canAdd&&<p style={{fontSize:12,color:D.sub,marginBottom:10}}>La partie est lancée : impossible d’ajouter un groupe.</p>}
-          {players.length>0&&!isOnline&&(
+          {players.length>0&&(
             <button onClick={clearPlayers} style={{width:"100%",minHeight:46,marginBottom:10,borderRadius:10,border:"none",background:"rgba(239,68,68,0.14)",color:"#ef4444",fontWeight:800,fontSize:14,cursor:"pointer"}}>🗑 Effacer les joueurs actuels ({players.length})</button>
           )}
           {players.length>0&&(
@@ -1965,7 +1899,23 @@ export default function ScoreTracker() {
 
       {showPreset&&<GamePresetModal onSelect={choosePreset} onClose={()=>{fromStart.current=false;setShowPr(false);}} D={D} dark={dark} isMobile={isMobile}/>}
       {showStats&&<InterGameStats D={D} dark={dark} isMobile={isMobile} onClose={()=>setShowSt(false)}/>}
-      {showOnline&&<OnlineModal onClose={()=>setShowOnl(false)} D={D} isMobile={isMobile} dark={dark} onCreateGame={createOnlineGame} onJoinGame={joinOnlineGame} onlineCode={onlineCode} isOnline={isOnline} onLeave={leaveOnline}/>}
+      {showJoin&&(
+        <BottomSheet onClose={()=>setShowJoin(false)} D={D} isMobile={isMobile} title="🔑 Rejoindre une partie" maxW={360}>
+          <form onSubmit={e=>{e.preventDefault();if(joinCode.length===6)rejoindre(joinCode);}}>
+            <p style={{fontSize:13,color:D.sub,lineHeight:1.6,marginBottom:10}}>Saisissez le code à 6 caractères donné par le chef de partie.</p>
+            <input value={joinCode} onChange={e=>saisirCode(e.target.value)} autoFocus autoComplete="off" autoCapitalize="characters" spellCheck={false} enterKeyHint="go" placeholder="CODE" aria-label="Code de la partie à rejoindre" className="mono"
+              style={{width:"100%",boxSizing:"border-box",padding:"14px",borderRadius:11,border:`1px solid ${D.brd}`,background:D.ibg||D.bg,color:D.txt,fontSize:28,letterSpacing:6,textAlign:"center",marginBottom:12,minHeight:60}}/>
+            <button type="submit" disabled={joinCode.length!==6} style={{width:"100%",minHeight:50,borderRadius:12,border:"none",background:"#16a34a",color:"#fff",fontWeight:800,fontSize:15,cursor:"pointer",opacity:joinCode.length===6?1:.5}}>Rejoindre</button>
+          </form>
+        </BottomSheet>
+      )}
+      {showOnline&&(
+        <BottomSheet onClose={()=>setShowOnl(false)} D={D} isMobile={isMobile} title="🌐 Partager la partie" maxW={400}>
+          <PartageContenu D={D} statut={statut.lien} publique={APPLI_PUBLIQUE} invite={!!invite}
+            partage={invite?{code:invite.code,open:statut.open}:partage&&{...partage,open:statut.recu?statut.open:partage.open}}
+            onCreer={creer} onArreter={invite?quitterInvite:arreterPartage} onRejoindre={rejoindre} onMode={changerMode}/>
+        </BottomSheet>
+      )}
       {showPicker&&<GamePicker D={D} isMobile={isMobile} dark={dark} onClose={()=>setShowPk(false)} onLoad={loadGame} onNew={()=>{newGame();setShowPk(false);}}/>}
 
       {/* Toast */}
