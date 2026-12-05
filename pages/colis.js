@@ -9,6 +9,10 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
+// 📍 Points de retrait proposés par défaut (modifiables ensuite : ajout / suppression)
+const DEFAULT_LOCATIONS = ['hyper-u-locker', 'hyper-u-accueil', 'intermarche-locker', 'intermarche-accueil', 'rond-point-noyal'];
+const LOCATIONS_SEED_MARKER = '__seeded__';
+
 const LOCKER_LOGOS = {
   'mondial-relay': '/logos/mondial-relay.png',
   'vinted-go': '/logos/vinted-go.png',
@@ -35,9 +39,10 @@ export default function LockerParcelApp() {
   const [toastMessage, setToastMessage] = useState('');
   const [filterLockerType, setFilterLockerType] = useState('all');
   const [filterLocation, setFilterLocation] = useState('all');
-  const [customLocation, setCustomLocation] = useState('');
-  const [showCustomLocationInput, setShowCustomLocationInput] = useState(false);
-  const [customKind, setCustomKind] = useState('locker'); // 'locker' (📍) ou 'accueil' (🏪)
+  const [savedLocations, setSavedLocations] = useState(null); // null = pas encore chargés (valeurs par défaut utilisées)
+  const [showAddLocation, setShowAddLocation] = useState(false);
+  const [newLocationKind, setNewLocationKind] = useState('locker'); // 'locker' (📍) ou 'accueil' (🏪)
+  const [newLocationName, setNewLocationName] = useState('');
   const [oneSignalReady, setOneSignalReady] = useState(false);
   const [wakeLock, setWakeLock] = useState(null);
   const isCleaningUp = useRef(false);
@@ -94,6 +99,7 @@ export default function LockerParcelApp() {
   useEffect(() => {
     if (isLoggedIn && username) {
       loadParcels();
+      loadLocations();
       enableWakeLock(); // ✅ Activer Wake Lock
       if (isOnline) { 
         setupRealtimeSubscription(); // ✅ Temps réel Supabase
@@ -302,6 +308,7 @@ useEffect(() => {
       if (isLoggedIn && username) {
         console.log('🔄 Page active, rechargement des données...');
         loadParcels();
+        loadLocations();
         enableWakeLock(); // ✅ Réactiver Wake Lock si libéré
       }
     };
@@ -614,8 +621,8 @@ const setupRealtimeSubscription = () => {
       return; 
     }
 
-    if (pickupLocation.startsWith('custom:') && !parseCustomLocation(pickupLocation).name.trim()) {
-      alert('Indique le nom du lieu de récupération');
+    if (!pickupLocation) {
+      alert("Ajoute d'abord un point de retrait (« + ajouter un lieu »)");
       return;
     }
 
@@ -669,7 +676,6 @@ const setupRealtimeSubscription = () => {
   if (error) throw error;
 
   // ✅ ENVOI DE NOTIFICATION avec logs détaillés
-  if (pickupLocation.startsWith('custom:')) rememberCustomLocation(pickupLocation);
   console.log('📤 Tentative envoi notification...');
   console.log('🔍 oneSignalReady:', oneSignalReady);
   console.log('🔍 window.OneSignal:', !!window.OneSignal);
@@ -955,30 +961,95 @@ const setupRealtimeSubscription = () => {
   const buildCustomLocation = (kind, name) => `custom:${kind}:${name}`;
   const getCustomIcon = (kind) => (kind === 'accueil' ? '🏪' : '📍');
 
-  const getSavedCustomLocations = () => {
-    let saved = [];
-    try { saved = JSON.parse(localStorage.getItem(`custom_locations_${username}`) || '[]'); } catch { saved = []; }
-    const fromParcels = parcels.map(p => p.location).filter(l => l && l.startsWith('custom:'));
-    const seen = new Set();
-    const result = [];
-    [...fromParcels, ...saved].forEach(l => {
-      const { kind, name } = parseCustomLocation(l);
-      if (!name.trim()) return;
-      const canon = buildCustomLocation(kind, name.trim());
-      if (seen.has(canon)) return;
-      seen.add(canon);
-      result.push(canon);
-    });
-    return result.sort((a, b) => parseCustomLocation(a).name.localeCompare(parseCustomLocation(b).name, 'fr', { sensitivity: 'base' }));
+  // 🧭 Liste des points de retrait enregistrés (table Supabase pickup_locations)
+  const canonLocation = (l) => {
+    if (!l || !l.startsWith('custom:')) return l;
+    const { kind, name } = parseCustomLocation(l);
+    return buildCustomLocation(kind, name.trim());
   };
 
-  const rememberCustomLocation = (location) => {
-    const { kind, name } = parseCustomLocation(location);
-    if (!name.trim()) return;
-    let saved = [];
-    try { saved = JSON.parse(localStorage.getItem(`custom_locations_${username}`) || '[]'); } catch { saved = []; }
-    const canon = buildCustomLocation(kind, name.trim());
-    localStorage.setItem(`custom_locations_${username}`, JSON.stringify([...new Set([canon, ...saved])].slice(0, 50)));
+  const loadLocations = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('pickup_locations')
+        .select('*')
+        .eq('user_id', username)
+        .order('position', { ascending: true })
+        .order('id', { ascending: true });
+      if (error) throw error;
+
+      let rows = data || [];
+      if (rows.length === 0) {
+        // Première utilisation : on enregistre les lieux par défaut + ceux déjà utilisés par les colis
+        const { data: parcelLocs } = await supabase.from('parcels').select('location').eq('user_id', username);
+        const customs = [...new Set((parcelLocs || []).map(p => p.location).filter(l => l && l.startsWith('custom:')).map(canonLocation))]
+          .filter(l => parseCustomLocation(l).name.trim());
+        const initial = [...DEFAULT_LOCATIONS, ...customs];
+        const toInsert = [
+          ...initial.map((value, i) => ({ user_id: username, value, position: i })),
+          { user_id: username, value: LOCATIONS_SEED_MARKER, position: -1 },
+        ];
+        const { error: seedError } = await supabase
+          .from('pickup_locations')
+          .upsert(toInsert, { onConflict: 'user_id,value', ignoreDuplicates: true });
+        if (seedError) throw seedError;
+        const { data: again, error: againError } = await supabase
+          .from('pickup_locations').select('*').eq('user_id', username)
+          .order('position', { ascending: true }).order('id', { ascending: true });
+        if (againError) throw againError;
+        rows = again || [];
+      }
+
+      const list = rows.map(r => r.value).filter(v => v !== LOCATIONS_SEED_MARKER);
+      setSavedLocations(list);
+      setPickupLocation(prev => (list.includes(prev) ? prev : (list[0] || '')));
+    } catch (error) {
+      console.error('Erreur chargement des points de retrait (table pickup_locations créée ?):', error);
+    }
+  };
+
+  const locations = savedLocations !== null ? savedLocations : DEFAULT_LOCATIONS;
+
+  const addLocation = async () => {
+    const name = newLocationName.trim();
+    if (!name) return;
+    const value = buildCustomLocation(newLocationKind, name);
+    const existing = locations.find(l => canonLocation(l).toLowerCase() === value.toLowerCase());
+    if (existing) {
+      setPickupLocation(existing);
+      setShowAddLocation(false);
+      setNewLocationName('');
+      return;
+    }
+    try {
+      const position = savedLocations && savedLocations.length > 0 ? savedLocations.length : DEFAULT_LOCATIONS.length;
+      const { error } = await supabase.from('pickup_locations').insert({ user_id: username, value, position });
+      if (error) throw error;
+      setSavedLocations(prev => [...(prev !== null ? prev : DEFAULT_LOCATIONS), value]);
+      setPickupLocation(value);
+      setShowAddLocation(false);
+      setNewLocationName('');
+      setToastMessage(`✅ Point de retrait ajouté`);
+      setShowToast(true);
+      setTimeout(() => setShowToast(false), 2500);
+    } catch (error) {
+      console.error('Erreur ajout point de retrait:', error);
+      alert("Impossible d'enregistrer ce point de retrait. La table pickup_locations existe-t-elle dans Supabase ?");
+    }
+  };
+
+  const removeLocation = async (value) => {
+    if (!confirm(`Supprimer le point de retrait « ${getPickupLocationName(value)} » ?\n(Les colis déjà enregistrés gardent leur lieu.)`)) return;
+    try {
+      const { error } = await supabase.from('pickup_locations').delete().eq('user_id', username).eq('value', value);
+      if (error) throw error;
+      const remaining = locations.filter(l => l !== value);
+      setSavedLocations(remaining);
+      if (pickupLocation === value) setPickupLocation(remaining[0] || '');
+    } catch (error) {
+      console.error('Erreur suppression point de retrait:', error);
+      alert("Impossible de supprimer ce point de retrait. La table pickup_locations existe-t-elle dans Supabase ?");
+    }
   };
 
   const getPickupLocationName = (location) => { 
@@ -1416,70 +1487,43 @@ const setupRealtimeSubscription = () => {
             <div className={`${darkMode ? 'bg-gray-700' : 'bg-gray-50'} rounded-xl p-4 transition-colors duration-300`}>
               <p className={`text-sm font-semibold ${darkMode ? 'text-gray-200' : 'text-gray-700'} mb-3`}>Lieu de récupération du colis :</p>
               <div className="space-y-2">
-                {['hyper-u-locker', 'hyper-u-accueil', 'intermarche-locker', 'intermarche-accueil', 'rond-point-noyal'].map(loc => (
-                  <label key={loc} className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="radio" 
-                      name="pickupLocation" 
-                      value={loc} 
-                      checked={pickupLocation === loc && !showCustomLocationInput} 
-                      onChange={(e) => {
-                        setPickupLocation(e.target.value);
-                        setShowCustomLocationInput(false);
-                        setCustomLocation('');
-                      }} 
-                      className="w-4 h-4 text-indigo-600" 
-                    />
-                    <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>{getPickupLocationName(loc)}</span>
-                  </label>
+                {locations.map(loc => (
+                  <div key={loc} className="group flex items-center gap-3">
+                    <label className="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
+                      <input 
+                        type="radio" 
+                        name="pickupLocation" 
+                        value={loc} 
+                        checked={pickupLocation === loc} 
+                        onChange={(e) => setPickupLocation(e.target.value)} 
+                        className="w-4 h-4 text-indigo-600" 
+                      />
+                      <span className={`truncate ${darkMode ? 'text-gray-200' : 'text-gray-800'}`}>{getPickupLocationName(loc)}</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => removeLocation(loc)}
+                      title="Supprimer ce point de retrait"
+                      className={`p-1 rounded opacity-30 group-hover:opacity-100 hover:text-red-500 transition flex-shrink-0 ${darkMode ? 'text-gray-400' : 'text-gray-400'}`}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                      </svg>
+                    </button>
+                  </div>
                 ))}
-                
-                <label className="flex items-center gap-3 cursor-pointer">
-                  <input 
-                    type="radio" 
-                    name="pickupLocation" 
-                    checked={showCustomLocationInput} 
-                    onChange={() => {
-                      setShowCustomLocationInput(true);
-                      setPickupLocation(buildCustomLocation(customKind, customLocation));
-                    }} 
-                    className="w-4 h-4 text-indigo-600" 
-                  />
-                  <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>➕ Nouveau lieu de retrait</span>
-                </label>
-                
-                {showCustomLocationInput && (
-                  <div className="ml-7 mt-2 space-y-2">
-                    {getSavedCustomLocations().length > 0 && (
-                      <div>
-                        <p className={`text-xs mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Lieux déjà utilisés :</p>
-                        <div className="flex flex-wrap gap-2">
-                          {getSavedCustomLocations().map(loc => {
-                            const { kind, name } = parseCustomLocation(loc);
-                            const active = pickupLocation === loc;
-                            return (
-                              <button
-                                key={loc}
-                                type="button"
-                                onClick={() => {
-                                  setCustomKind(kind);
-                                  setCustomLocation(name);
-                                  setPickupLocation(loc);
-                                }}
-                                className={`px-3 py-1 rounded-lg text-sm border-2 transition ${
-                                  active
-                                    ? 'bg-indigo-600 border-indigo-600 text-white'
-                                    : darkMode ? 'bg-gray-600 border-gray-500 text-gray-200 hover:border-indigo-400' : 'bg-white border-gray-200 text-gray-700 hover:border-indigo-400'
-                                }`}
-                              >
-                                {getCustomIcon(kind)} {name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
 
+                {!showAddLocation ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddLocation(true)}
+                    className={`text-xs transition ${darkMode ? 'text-gray-500 hover:text-indigo-400' : 'text-gray-400 hover:text-indigo-600'}`}
+                  >
+                    + ajouter un lieu
+                  </button>
+                ) : (
+                  <div className={`mt-1 p-3 rounded-lg space-y-2 ${darkMode ? 'bg-gray-600' : 'bg-white border border-gray-200'}`}>
                     <div className="grid grid-cols-2 gap-2">
                       {[
                         { kind: 'locker', label: '📍 Locker' },
@@ -1488,35 +1532,45 @@ const setupRealtimeSubscription = () => {
                         <button
                           key={opt.kind}
                           type="button"
-                          onClick={() => {
-                            setCustomKind(opt.kind);
-                            setPickupLocation(buildCustomLocation(opt.kind, customLocation));
-                          }}
-                          className={`px-3 py-2 rounded-lg text-sm font-medium border-2 transition ${
-                            customKind === opt.kind
+                          onClick={() => setNewLocationKind(opt.kind)}
+                          className={`px-2 py-1.5 rounded-lg text-xs font-medium border-2 transition ${
+                            newLocationKind === opt.kind
                               ? 'bg-indigo-600 border-indigo-600 text-white'
-                              : darkMode ? 'bg-gray-600 border-gray-500 text-gray-200 hover:border-indigo-400' : 'bg-white border-gray-200 text-gray-700 hover:border-indigo-400'
+                              : darkMode ? 'bg-gray-700 border-gray-500 text-gray-200' : 'bg-gray-50 border-gray-200 text-gray-700'
                           }`}
                         >
                           {opt.label}
                         </button>
                       ))}
                     </div>
-
                     <input
                       type="text"
-                      value={customLocation}
-                      onChange={(e) => {
-                        setCustomLocation(e.target.value);
-                        setPickupLocation(buildCustomLocation(customKind, e.target.value));
-                      }}
-                      placeholder="Ex: Carrefour Market - Locker, Pharmacie centrale..."
+                      value={newLocationName}
+                      onChange={(e) => setNewLocationName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') addLocation(); }}
+                      placeholder="Ex: Carrefour Market - Locker"
+                      autoFocus
                       className={`w-full px-3 py-2 border-2 rounded-lg focus:border-indigo-500 focus:outline-none text-sm ${
-                        darkMode 
-                          ? 'bg-gray-600 border-gray-500 text-gray-100 placeholder-gray-400' 
-                          : 'bg-white border-gray-300 text-gray-900'
+                        darkMode ? 'bg-gray-700 border-gray-500 text-gray-100 placeholder-gray-400' : 'bg-white border-gray-300 text-gray-900'
                       }`}
                     />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={addLocation}
+                        disabled={!newLocationName.trim()}
+                        className={`flex-1 py-1.5 rounded-lg text-sm font-semibold text-white transition ${newLocationName.trim() ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-gray-400 cursor-not-allowed'}`}
+                      >
+                        Enregistrer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setShowAddLocation(false); setNewLocationName(''); }}
+                        className={`flex-1 py-1.5 rounded-lg text-sm font-semibold transition ${darkMode ? 'bg-gray-700 text-gray-200 hover:bg-gray-500' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                      >
+                        Annuler
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1787,7 +1841,7 @@ const setupRealtimeSubscription = () => {
                         
                         <div className="mb-2">
                           <select
-                            value={parcel.location}
+                            value={canonLocation(parcel.location)}
                             onChange={(e) => {
                               e.stopPropagation();
                               changePickupLocation(parcel.id, e.target.value);
@@ -1802,23 +1856,11 @@ const setupRealtimeSubscription = () => {
                               color: darkMode ? '#d1d5db' : '#4b5563'
                             }}
                           >
-                            <option value="hyper-u-locker" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>🏪 Hyper U - Locker</option>
-                            <option value="hyper-u-accueil" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>🏪 Hyper U - Accueil</option>
-                            <option value="intermarche-locker" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>🛒 Intermarché - Locker</option>
-                            <option value="intermarche-accueil" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>🛒 Intermarché - Accueil</option>
-                            <option value="rond-point-noyal" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>📍 Rond point Noyal - Locker</option>
-                            {parcel.location.startsWith('custom:') && (
-                              <option value={parcel.location} style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>
-                                {getPickupLocationName(parcel.location)}
+                            {(locations.map(canonLocation).includes(canonLocation(parcel.location)) ? locations.map(canonLocation) : [...locations.map(canonLocation), canonLocation(parcel.location)]).map(l => (
+                              <option key={l} value={l} style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>
+                                {getPickupLocationName(l)}
                               </option>
-                            )}
-                            {getSavedCustomLocations()
-                              .filter(l => l !== (parcel.location.startsWith('custom:') ? buildCustomLocation(parseCustomLocation(parcel.location).kind, parseCustomLocation(parcel.location).name.trim()) : ''))
-                              .map(l => (
-                                <option key={l} value={l} style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>
-                                  {getPickupLocationName(l)}
-                                </option>
-                              ))}
+                            ))}
                           </select>
                         </div>
                         
