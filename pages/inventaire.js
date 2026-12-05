@@ -14,6 +14,10 @@ const getOptimizedImage = (url, width = 400) => {
   return url.replace('/upload/', `/upload/w_${width},q_auto,f_auto/`);
 };
 
+// 🔎 Normalisation pour la recherche : ignore la casse et les accents
+const normalizeSearch = (text) =>
+  (text || '').toString().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
 // ⚙️ CONFIGURATION CLOUDINARY
 const CLOUDINARY_CLOUD_NAME = 'dfnwxqjey';
 const CLOUDINARY_UPLOAD_PRESET = 'boardgames_upload';
@@ -223,8 +227,9 @@ export default function InventaireJeux() {
 
   useEffect(() => {
     if (searchQuery.length > 1) {
+      const normalizedQuery = normalizeSearch(searchQuery);
       const results = allGames.filter(game =>
-        game.name.toLowerCase().includes(searchQuery.toLowerCase())
+        normalizeSearch(game.name).includes(normalizedQuery)
       );
       setSearchResults(results);
       setShowResults(true);

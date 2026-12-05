@@ -37,6 +37,7 @@ export default function LockerParcelApp() {
   const [filterLocation, setFilterLocation] = useState('all');
   const [customLocation, setCustomLocation] = useState('');
   const [showCustomLocationInput, setShowCustomLocationInput] = useState(false);
+  const [customKind, setCustomKind] = useState('locker'); // 'locker' (📍) ou 'accueil' (🏪)
   const [oneSignalReady, setOneSignalReady] = useState(false);
   const [wakeLock, setWakeLock] = useState(null);
   const isCleaningUp = useRef(false);
@@ -47,6 +48,7 @@ export default function LockerParcelApp() {
   const touchStartRef = useRef({});
   const [showForm, setShowForm] = useState(false); // accordéon formulaire
   const [removingIds, setRemovingIds] = useState(new Set()); // IDs en cours de sortie animée
+  const [duplicatePrompt, setDuplicatePrompt] = useState(null); // { codes, duplicates: [{ code, status }] }
 
   // ✅ Wake Lock - Empêche la mise en veille
   const enableWakeLock = async () => {
@@ -573,6 +575,38 @@ const setupRealtimeSubscription = () => {
     return codes ? [...new Set(codes)] : [];
   };
 
+  // 🗑️ Mémoire des codes supprimés (sur cet appareil) pour pouvoir prévenir d'un doublon
+  const getDeletedCodes = () => {
+    try { return JSON.parse(localStorage.getItem(`deleted_codes_${username}`) || '[]'); } catch { return []; }
+  };
+
+  const rememberDeletedCodes = (codesToRemember) => {
+    const clean = codesToRemember.filter(Boolean).map(c => String(c).toUpperCase());
+    if (clean.length === 0) return;
+    const merged = [...new Set([...clean, ...getDeletedCodes()])].slice(0, 500);
+    localStorage.setItem(`deleted_codes_${username}`, JSON.stringify(merged));
+  };
+
+  // 🔍 Codes déjà connus : en attente, récupérés ou supprimés
+  const findDuplicateCodes = (codes) => {
+    const deleted = getDeletedCodes();
+    const result = [];
+    codes.forEach(code => {
+      const upper = code.toUpperCase();
+      const matches = parcels.filter(p => String(p.code).toUpperCase() === upper);
+      if (matches.some(p => !p.collected)) result.push({ code: upper, status: 'pending' });
+      else if (matches.length > 0) result.push({ code: upper, status: 'collected' });
+      else if (deleted.includes(upper)) result.push({ code: upper, status: 'deleted' });
+    });
+    return result;
+  };
+
+  const getDuplicateStatusText = (status) => {
+    if (status === 'pending') return 'déjà renseigné comme colis en attente';
+    if (status === 'collected') return 'déjà renseigné comme colis récupéré';
+    return 'déjà renseigné auparavant (colis supprimé)';
+  };
+
   const addParcels = async () => {
     const codes = extractParcelCodes(codeInput);
     if (codes.length === 0) { 
@@ -580,6 +614,31 @@ const setupRealtimeSubscription = () => {
       return; 
     }
 
+    if (pickupLocation.startsWith('custom:') && !parseCustomLocation(pickupLocation).name.trim()) {
+      alert('Indique le nom du lieu de récupération');
+      return;
+    }
+
+    const duplicates = findDuplicateCodes(codes);
+    if (duplicates.length > 0) {
+      setDuplicatePrompt({ codes, duplicates });
+      return;
+    }
+
+    await insertParcels(codes);
+  };
+
+  const confirmDuplicateAdd = async (onlyNew = false) => {
+    if (!duplicatePrompt) return;
+    const { codes, duplicates } = duplicatePrompt;
+    setDuplicatePrompt(null);
+    const dupSet = new Set(duplicates.map(d => d.code));
+    const toAdd = onlyNew ? codes.filter(c => !dupSet.has(c.toUpperCase())) : codes;
+    if (toAdd.length === 0) return;
+    await insertParcels(toAdd);
+  };
+
+  const insertParcels = async (codes) => {
     const newParcels = codes.map(code => ({ 
       code: code.toUpperCase(), 
       location: pickupLocation, 
@@ -610,6 +669,7 @@ const setupRealtimeSubscription = () => {
   if (error) throw error;
 
   // ✅ ENVOI DE NOTIFICATION avec logs détaillés
+  if (pickupLocation.startsWith('custom:')) rememberCustomLocation(pickupLocation);
   console.log('📤 Tentative envoi notification...');
   console.log('🔍 oneSignalReady:', oneSignalReady);
   console.log('🔍 window.OneSignal:', !!window.OneSignal);
@@ -625,7 +685,7 @@ const setupRealtimeSubscription = () => {
         body: JSON.stringify({
           userId: username,
           colisCodes: codes,
-          location: pickupLocation
+          location: pickupLocation.startsWith('custom:') ? `custom:${parseCustomLocation(pickupLocation).name}` : pickupLocation
         })
       });
       
@@ -776,6 +836,7 @@ const setupRealtimeSubscription = () => {
   const deleteParcel = async (id) => {
   if (!confirm('Supprimer ce colis ?')) return;
 
+  rememberDeletedCodes([parcels.find(p => p.id === id)?.code]);
   const previousParcels = [...parcels];
 
   // Animation de sortie puis suppression
@@ -821,6 +882,7 @@ const setupRealtimeSubscription = () => {
 
   if (collectedIds.length === 0) return;
 
+  rememberDeletedCodes(parcels.filter(p => p.collected).map(p => p.code));
 
   console.log(`🗑️ Suppression de ${collectedIds.length} colis récupérés:`, collectedIds);
 
@@ -884,9 +946,45 @@ const setupRealtimeSubscription = () => {
     return `📅 Il te reste ${remainingDays} jours`; 
   };
 
+  // 📍 Lieux personnalisés : "custom:locker:Nom" ou "custom:accueil:Nom" (l'ancien format "custom:Nom" reste valide)
+  const parseCustomLocation = (location) => {
+    const raw = location.replace(/^custom:/, '');
+    const m = raw.match(/^(locker|accueil):(.*)$/);
+    return m ? { kind: m[1], name: m[2] } : { kind: 'locker', name: raw };
+  };
+  const buildCustomLocation = (kind, name) => `custom:${kind}:${name}`;
+  const getCustomIcon = (kind) => (kind === 'accueil' ? '🏪' : '📍');
+
+  const getSavedCustomLocations = () => {
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem(`custom_locations_${username}`) || '[]'); } catch { saved = []; }
+    const fromParcels = parcels.map(p => p.location).filter(l => l && l.startsWith('custom:'));
+    const seen = new Set();
+    const result = [];
+    [...fromParcels, ...saved].forEach(l => {
+      const { kind, name } = parseCustomLocation(l);
+      if (!name.trim()) return;
+      const canon = buildCustomLocation(kind, name.trim());
+      if (seen.has(canon)) return;
+      seen.add(canon);
+      result.push(canon);
+    });
+    return result.sort((a, b) => parseCustomLocation(a).name.localeCompare(parseCustomLocation(b).name, 'fr', { sensitivity: 'base' }));
+  };
+
+  const rememberCustomLocation = (location) => {
+    const { kind, name } = parseCustomLocation(location);
+    if (!name.trim()) return;
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem(`custom_locations_${username}`) || '[]'); } catch { saved = []; }
+    const canon = buildCustomLocation(kind, name.trim());
+    localStorage.setItem(`custom_locations_${username}`, JSON.stringify([...new Set([canon, ...saved])].slice(0, 50)));
+  };
+
   const getPickupLocationName = (location) => { 
     if (location.startsWith('custom:')) {
-      return `📍 Autre point de retrait (${location.replace('custom:', '')})`;
+      const { kind, name } = parseCustomLocation(location);
+      return `${getCustomIcon(kind)} ${name}`;
     }
     switch(location) { 
       case 'hyper-u-locker': return '🏪 Hyper U - Locker'; 
@@ -1020,6 +1118,7 @@ const setupRealtimeSubscription = () => {
     setSwipeOffsets(prev => ({ ...prev, [parcelId]: exitOffset }));
     setTimeout(async () => {
       const previousParcels = [...parcels];
+      rememberDeletedCodes([parcels.find(p => p.id === parcelId)?.code]);
       // Animation height+opacity puis suppression de l'état
       animateRemove(parcelId, () => {
         setParcels(prev => prev.filter(p => p.id !== parcelId));
@@ -1054,6 +1153,57 @@ const setupRealtimeSubscription = () => {
         {showToast && (
           <div className="fixed bottom-4 left-1/2 transform -translate-x-1/2 bg-green-600 text-white px-6 py-3 rounded-lg shadow-lg z-50 animate-bounce">
             {toastMessage}
+          </div>
+        )}
+
+        {duplicatePrompt && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 px-4">
+            <div className={`${darkMode ? 'bg-gray-800 text-gray-100' : 'bg-white text-gray-800'} rounded-2xl shadow-2xl p-6 max-w-sm w-full border-4 border-orange-500`}>
+              <div className="flex items-center gap-3 mb-4">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f97316" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <h3 className="text-lg font-bold leading-snug">
+                  {duplicatePrompt.duplicates.length === 1 ? 'Numéro de colis déjà connu' : 'Numéros de colis déjà connus'}
+                </h3>
+              </div>
+              <div className={`text-sm mb-6 space-y-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+                {duplicatePrompt.duplicates.map(d => (
+                  <p key={d.code}>
+                    <strong>"{d.code}"</strong> est {getDuplicateStatusText(d.status)}.
+                  </p>
+                ))}
+                <p className="pt-1">
+                  {duplicatePrompt.duplicates.length === 1 && duplicatePrompt.codes.length === 1
+                    ? 'Voulez-vous tout de même ajouter ce numéro de colis ?'
+                    : 'Voulez-vous tout de même ajouter ces numéros de colis ?'}
+                </p>
+              </div>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setDuplicatePrompt(null)}
+                  className={`flex-1 py-3 rounded-xl font-bold transition text-lg ${darkMode ? 'bg-gray-700 text-gray-200 hover:bg-gray-600' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                >
+                  Non
+                </button>
+                <button
+                  onClick={() => confirmDuplicateAdd(false)}
+                  className="flex-1 bg-orange-600 text-white py-3 rounded-xl font-bold hover:bg-orange-700 transition text-lg"
+                >
+                  Oui
+                </button>
+              </div>
+              {duplicatePrompt.codes.length > duplicatePrompt.duplicates.length && (
+                <button
+                  onClick={() => confirmDuplicateAdd(true)}
+                  className={`w-full mt-3 py-2 rounded-xl font-semibold text-sm transition ${darkMode ? 'text-indigo-300 hover:bg-gray-700' : 'text-indigo-600 hover:bg-indigo-50'}`}
+                >
+                  Ajouter seulement les autres numéros
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1291,23 +1441,76 @@ const setupRealtimeSubscription = () => {
                     checked={showCustomLocationInput} 
                     onChange={() => {
                       setShowCustomLocationInput(true);
-                      setPickupLocation('custom:');
+                      setPickupLocation(buildCustomLocation(customKind, customLocation));
                     }} 
                     className="w-4 h-4 text-indigo-600" 
                   />
-                  <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>📍 Autre point de retrait</span>
+                  <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>➕ Nouveau lieu de retrait</span>
                 </label>
                 
                 {showCustomLocationInput && (
-                  <div className="ml-7 mt-2">
+                  <div className="ml-7 mt-2 space-y-2">
+                    {getSavedCustomLocations().length > 0 && (
+                      <div>
+                        <p className={`text-xs mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Lieux déjà utilisés :</p>
+                        <div className="flex flex-wrap gap-2">
+                          {getSavedCustomLocations().map(loc => {
+                            const { kind, name } = parseCustomLocation(loc);
+                            const active = pickupLocation === loc;
+                            return (
+                              <button
+                                key={loc}
+                                type="button"
+                                onClick={() => {
+                                  setCustomKind(kind);
+                                  setCustomLocation(name);
+                                  setPickupLocation(loc);
+                                }}
+                                className={`px-3 py-1 rounded-lg text-sm border-2 transition ${
+                                  active
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : darkMode ? 'bg-gray-600 border-gray-500 text-gray-200 hover:border-indigo-400' : 'bg-white border-gray-200 text-gray-700 hover:border-indigo-400'
+                                }`}
+                              >
+                                {getCustomIcon(kind)} {name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { kind: 'locker', label: '📍 Locker' },
+                        { kind: 'accueil', label: '🏪 Accueil / magasin' },
+                      ].map(opt => (
+                        <button
+                          key={opt.kind}
+                          type="button"
+                          onClick={() => {
+                            setCustomKind(opt.kind);
+                            setPickupLocation(buildCustomLocation(opt.kind, customLocation));
+                          }}
+                          className={`px-3 py-2 rounded-lg text-sm font-medium border-2 transition ${
+                            customKind === opt.kind
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : darkMode ? 'bg-gray-600 border-gray-500 text-gray-200 hover:border-indigo-400' : 'bg-white border-gray-200 text-gray-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <input
                       type="text"
                       value={customLocation}
                       onChange={(e) => {
                         setCustomLocation(e.target.value);
-                        setPickupLocation(`custom:${e.target.value}`);
+                        setPickupLocation(buildCustomLocation(customKind, e.target.value));
                       }}
-                      placeholder="Ex: Pharmacie centrale, Boulangerie du coin..."
+                      placeholder="Ex: Carrefour Market - Locker, Pharmacie centrale..."
                       className={`w-full px-3 py-2 border-2 rounded-lg focus:border-indigo-500 focus:outline-none text-sm ${
                         darkMode 
                           ? 'bg-gray-600 border-gray-500 text-gray-100 placeholder-gray-400' 
@@ -1606,9 +1809,16 @@ const setupRealtimeSubscription = () => {
                             <option value="rond-point-noyal" style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>📍 Rond point Noyal - Locker</option>
                             {parcel.location.startsWith('custom:') && (
                               <option value={parcel.location} style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>
-                                📍 Autre point de retrait ({parcel.location.replace('custom:', '')})
+                                {getPickupLocationName(parcel.location)}
                               </option>
                             )}
+                            {getSavedCustomLocations()
+                              .filter(l => l !== (parcel.location.startsWith('custom:') ? buildCustomLocation(parseCustomLocation(parcel.location).kind, parseCustomLocation(parcel.location).name.trim()) : ''))
+                              .map(l => (
+                                <option key={l} value={l} style={{ backgroundColor: darkMode ? '#1f2937' : '#ffffff', color: darkMode ? '#e5e7eb' : '#1f2937' }}>
+                                  {getPickupLocationName(l)}
+                                </option>
+                              ))}
                           </select>
                         </div>
                         
