@@ -935,7 +935,7 @@ export default function PhotosManager() {
   // Déplacement vers « En attente reception » : demander d'abord le prix si l'option est active
   const withSale = async (ptm, toColumn, move, tagLabel = null) => {
     if (askSalePrice && toColumn === 'en_attente_reception') {
-      const sold = ptm.filter(p => p.status === 'en_vente');
+      const sold = ptm.filter(p => p.status === 'en_vente' || p.status === 'pas_encore_en_vente');
       const games = [...new Set(sold.map(p => baseGameName(tagLabel || p.game_tag)).filter(Boolean))];
       if (games.length) { setSalePrices({}); setPendingSale({ photos: sold, games, move }); return; }
     }
@@ -1623,7 +1623,7 @@ export default function PhotosManager() {
                       <span className="flex-1">
                         <span className="block text-sm font-semibold">Enregistrer la vente</span>
                         <span className={`block text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                          En passant un jeu de « En vente » à « En attente reception », demander le prix et créer la vente.
+                          En passant un jeu de « En vente » ou « Pas encore en vente » à « En attente reception », demander le prix et créer la vente.
                         </span>
                       </span>
                       <span className={`mt-0.5 flex-shrink-0 w-10 h-6 rounded-full p-0.5 transition-colors ${askSalePrice ? 'bg-blue-500' : darkMode ? 'bg-gray-600' : 'bg-gray-300'}`}>
